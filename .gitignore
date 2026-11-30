@@ -1,0 +1,23 @@
+# Секреты — никогда не коммитить
+*.jks
+*.keystore
+local.properties
+.env
+.env.*
+
+# Node.js
+node_modules/
+dist/
+coverage/
+
+# Android / Gradle
+.gradle/
+build/
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Системное
+.DS_Store
