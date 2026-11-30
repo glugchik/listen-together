@@ -17,6 +17,7 @@ import io.github.glugchik.listentogether.library.SavedTrack
 import io.github.glugchik.listentogether.player.LocalPlayback
 import io.github.glugchik.listentogether.player.PlaybackService
 import io.github.glugchik.listentogether.player.RepeatMode
+import io.github.glugchik.listentogether.room.QueueItem
 import io.github.glugchik.listentogether.room.RoomState
 import io.github.glugchik.listentogether.room.TrackInput
 import kotlinx.coroutines.flow.Flow
@@ -176,9 +177,17 @@ class AppSession(private val app: Application) {
         scope.launch {
             client.room.collect { r -> r?.code?.let { prefs.edit().putString("code", it).apply() } }
         }
-        // Вошли в комнату — своя очередь больше не нужна (в F5 будем переносить её в комнату).
+        // Вошли в комнату: если вы её только что создали, своя музыка переезжает в комнату,
+        // иначе своя очередь просто закрывается.
         scope.launch {
-            client.room.map { it != null }.distinctUntilChanged().collect { joined -> if (joined) local.clear() }
+            client.room.map { it != null }.distinctUntilChanged().collect { joined ->
+                if (joined) {
+                    val t = pendingTransfer
+                    pendingTransfer = null
+                    local.clear()
+                    if (t != null) transferToRoom(t)
+                }
+            }
         }
         // Есть что играть — запускаем фоновый сервис (он сам остановится, когда станет нечего).
         scope.launch {
@@ -244,6 +253,55 @@ class AppSession(private val app: Application) {
 
     fun toggleShuffle() = local.toggleShuffle()
     fun cycleRepeat() = local.cycleRepeat()
+
+    // ---------- «Слушать вместе» из своей музыки ----------
+
+    /** Что играло одному в момент создания комнаты. */
+    private data class Transfer(
+        val current: TrackInput,
+        val next: List<TrackInput>,
+        val positionMs: Long,
+        val playing: Boolean,
+        val at: Long,
+    )
+
+    private var pendingTransfer: Transfer? = null
+
+    private fun QueueItem.toInput() = TrackInput(trackId, title, artist, durationMs)
+
+    /** Перед созданием комнаты запоминаем свою музыку — она продолжит играть уже у всех. */
+    fun prepareTransfer() {
+        val s = local.state.value
+        val cur = s?.current
+        pendingTransfer = if (s == null || cur == null) {
+            null
+        } else {
+            Transfer(
+                current = cur.toInput(),
+                next = s.queue.take(ROOM_BATCH - 1).map { it.toInput() },
+                positionMs = player.exoPlayer.currentPosition.coerceAtLeast(0),
+                playing = s.isPlaying,
+                at = localClock(),
+            )
+        }
+    }
+
+    /** Вход в чужую комнату или отмена — ничего не переносим. */
+    fun cancelTransfer() { pendingTransfer = null }
+
+    /** Сколько своих треков переедет в комнату (для подсказки на экране). */
+    fun transferableCount(): Int = local.state.value?.let { s -> if (s.current == null) 0 else 1 + minOf(s.queue.size, ROOM_BATCH - 1) } ?: 0
+
+    /**
+     * Переносим в комнату: текущий трек (с того же места) и следующие из очереди.
+     * Всего не больше [ROOM_BATCH] команд подряд — сервер ограничивает частоту.
+     */
+    private fun transferToRoom(t: Transfer) {
+        client.queueAdd(t.current)
+        t.next.forEach(client::queueAdd)
+        val pos = (t.positionMs + if (t.playing) localClock() - t.at else 0L).coerceAtLeast(0)
+        if (t.playing) client.play(pos) else client.seek(pos)
+    }
 
     // ---------- Очередь ----------
 

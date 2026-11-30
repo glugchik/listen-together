@@ -382,8 +382,23 @@ private fun TogetherForm(vm: RoomViewModel, busy: Boolean) {
                 label = { Text("Пароль комнаты (необязательно)") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedButton(onClick = { vm.create(server, nick, password) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                Text("Создать комнату")
+            val state by vm.active.collectAsStateWithLifecycle()
+            val carry = if (state?.current != null && vm.client.room.value == null) vm.transferableCount() else 0
+            if (carry > 0) {
+                // Своя музыка переедет в комнату — как «совместная сессия» у стримингов.
+                Button(onClick = { vm.create(server, nick, password) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("Создать комнату с этой музыкой")
+                }
+                Text(
+                    "«${state?.current?.title}» продолжит играть с того же места — уже у всех. " +
+                        "В комнату переедут $carry ${tracksWord(carry)} из вашей очереди.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                OutlinedButton(onClick = { vm.create(server, nick, password) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("Создать комнату")
+                }
             }
             if (busy) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

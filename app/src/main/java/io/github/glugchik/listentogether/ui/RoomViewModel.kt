@@ -159,7 +159,10 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             client.events.collect { e ->
                 _message.value = when (e) {
-                    is RoomClient.Event.Error -> errorText(e.code)
+                    is RoomClient.Event.Error -> {
+                        if (e.code == "connect_failed") session.cancelTransfer()
+                        errorText(e.code)
+                    }
                     is RoomClient.Event.Kicked -> if (e.banned) "Хост заблокировал вас в этой комнате" else "Хост удалил вас из комнаты"
                     RoomClient.Event.HostRevoked -> "Вы больше не хост этой комнаты"
                 }
@@ -180,7 +183,9 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     fun create(serverUrl: String, nick: String, password: String) {
         validate(nick, password)?.let { _message.value = it; return }
         remember(serverUrl, nick)
+        session.prepareTransfer() // своя музыка продолжит играть в новой комнате
         runCatching { client.create(serverUrl, nick, password.ifEmpty { null }) }
+            .onFailure { session.cancelTransfer() }
             .onFailure { _message.value = it.message }
     }
 
@@ -188,13 +193,20 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         validate(nick, password, code)?.let { _message.value = it; return }
         remember(serverUrl, nick)
         prefs.edit().putString("code", Validation.normalizeCode(code)).apply()
+        session.cancelTransfer() // в чужой комнате своя очередь не нужна
         runCatching { client.join(serverUrl, code, nick, password.ifEmpty { null }) }
             .onFailure { _message.value = it.message }
     }
 
     fun leave() = client.leave()
 
-    fun cancelConnect() = client.cancel()
+    fun cancelConnect() {
+        session.cancelTransfer()
+        client.cancel()
+    }
+
+    /** Сколько своих треков переедет в новую комнату. */
+    fun transferableCount() = session.transferableCount()
 
     fun addTestTrack() = session.queueAdd(TestTrack.input)
 
