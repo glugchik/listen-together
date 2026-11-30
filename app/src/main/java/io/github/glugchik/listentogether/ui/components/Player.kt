@@ -171,6 +171,7 @@ fun NowPlayingScreen(
     onToggleFavorite: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onOpenTogether: () -> Unit,
+    onOpenLyrics: () -> Unit,
     /** Открыть страницу исполнителя (null — неизвестен). */
     onOpenArtist: (() -> Unit)?,
     /** Какой звук играет («Opus · 160 кбит/с»), если уже известно. */
@@ -269,6 +270,7 @@ fun NowPlayingScreen(
                     active = isFavorite,
                     onClick = onToggleFavorite,
                 )
+                ActionPill(R.drawable.ic_lyrics, "Текст", active = false, onClick = onOpenLyrics)
                 ActionPill(R.drawable.ic_playlist_add, "Плейлист", active = false, onClick = onAddToPlaylist)
                 ActionPill(R.drawable.ic_people, if (roomCode != null) roomCode else "Вместе", active = roomCode != null, onClick = onOpenTogether)
             }

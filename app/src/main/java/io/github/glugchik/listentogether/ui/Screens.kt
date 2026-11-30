@@ -126,6 +126,7 @@ private fun MainScreen(vm: RoomViewModel) {
     val extras by vm.extras.collectAsStateWithLifecycle()
     val artistUi by vm.artist.collectAsStateWithLifecycle()
     val contentScroll = rememberScrollState()
+    var lyricsOpen by rememberSaveable { mutableStateOf(false) }
     // Открыли/закрыли исполнителя или сменили вкладку — показываем экран с самого верха.
     LaunchedEffect(artistUi?.ref?.name, tab) { contentScroll.scrollTo(0) }
     var addToPlaylist by remember { mutableStateOf<SavedTrack?>(null) }
@@ -240,6 +241,7 @@ private fun MainScreen(vm: RoomViewModel) {
                     onToggleFavorite = { vm.toggleFavorite(SavedTrack.from(track)) },
                     onAddToPlaylist = { addToPlaylist = SavedTrack.from(track) },
                     onOpenTogether = { expanded = false; tab = Tab.TOGETHER },
+                    onOpenLyrics = { lyricsOpen = true },
                     qualityLabel = if (loading) null else vm.qualityLabel(track.trackId),
                     onOpenArtist = if (track.artist != null) {
                         { expanded = false; vm.openArtistOf(track.trackId, track.artist) }
@@ -256,6 +258,17 @@ private fun MainScreen(vm: RoomViewModel) {
                     onNext = vm::next,
                     onRetry = vm::retryTrack,
                 )
+            }
+        }
+
+        // Текст песни поверх плеера
+        AnimatedVisibility(
+            visible = lyricsOpen && expanded && track != null,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+        ) {
+            if (track != null) {
+                LyricsScreen(vm, track, canControl, onClose = { lyricsOpen = false }, onSeekTo = vm::seekTo)
             }
         }
 

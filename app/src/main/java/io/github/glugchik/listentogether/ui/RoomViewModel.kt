@@ -311,6 +311,40 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
 
     fun retryTrack() = player.retry()
 
+    // ---------- Текст песни ----------
+
+    data class LyricsUi(
+        val trackId: String,
+        val loading: Boolean = true,
+        val lyrics: io.github.glugchik.listentogether.sources.Lyrics? = null,
+        val error: String? = null,
+    )
+
+    private val _lyrics = MutableStateFlow<LyricsUi?>(null)
+    val lyrics = _lyrics.asStateFlow()
+    private var lyricsJob: Job? = null
+
+    /** Загрузить текст (только когда его открыли — LRCLIB не видит всю историю прослушивания). */
+    fun loadLyrics(item: io.github.glugchik.listentogether.room.QueueItem, force: Boolean = false) {
+        val cur = _lyrics.value
+        if (!force && cur != null && cur.trackId == item.trackId && cur.error == null) return
+        lyricsJob?.cancel()
+        _lyrics.value = LyricsUi(item.trackId)
+        lyricsJob = viewModelScope.launch {
+            val r = runCatching { session.lyrics.get(item.trackId, item.title, item.artist, item.durationMs) }
+            ensureActive()
+            _lyrics.value = LyricsUi(
+                trackId = item.trackId,
+                loading = false,
+                lyrics = r.getOrNull(),
+                error = r.exceptionOrNull()?.let { "Не удалось загрузить текст. Проверьте интернет" },
+            )
+        }
+    }
+
+    /** Точная позиция плеера — для подсветки строк. */
+    fun playerPositionMs(): Long = player.exoPlayer.currentPosition
+
     // ---------- Автопродолжение и подборка «Похоже на …» ----------
 
     val quality = session.quality

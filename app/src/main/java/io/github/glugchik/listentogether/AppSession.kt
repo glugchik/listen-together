@@ -80,6 +80,9 @@ class AppSession(private val app: Application) {
     }
 
     /** В комнате у всех одно правило (высокое качество) — иначе телефоны разойдутся по такту. */
+    /** Тексты песен (LRCLIB). */
+    val lyrics = io.github.glugchik.listentogether.sources.LyricsClient(http)
+
     val music = MusicSource(http) { if (client.room.value != null) StreamSelector.Quality.HIGH else _quality.value }
 
     val client = RoomClient(
