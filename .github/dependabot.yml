@@ -10,6 +10,6 @@ updates:
     schedule:
       interval: weekly
   - package-ecosystem: gradle
-    directory: /app
+    directory: /
     schedule:
       interval: weekly
