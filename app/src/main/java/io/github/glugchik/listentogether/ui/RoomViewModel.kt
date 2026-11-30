@@ -16,7 +16,21 @@ import io.github.glugchik.listentogether.sources.MusicSource
 import io.github.glugchik.listentogether.sources.SearchResult
 import io.github.glugchik.listentogether.sources.TestTrack
 import io.github.glugchik.listentogether.sources.TrackUnavailableException
+import android.graphics.Bitmap
+import androidx.palette.graphics.Palette
+import coil3.ImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
+import io.github.glugchik.listentogether.sources.Artwork
+import io.github.glugchik.listentogether.ui.theme.ArtworkColors
+import io.github.glugchik.listentogether.ui.theme.toArtworkColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -58,7 +72,52 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     private val _message = MutableStateFlow<String?>(null)
     val message = _message.asStateFlow()
 
+    // ---------- Обложка и цвета ----------
+
+    val imageLoader = ImageLoader(app)
+
+    /** Адрес обложки текущего трека (у SoundCloud появляется после загрузки трека). */
+    private val _artworkUrl = MutableStateFlow<String?>(null)
+    val artworkUrl = _artworkUrl.asStateFlow()
+
+    /** Цвета из обложки для темы приложения. */
+    private val _artworkColors = MutableStateFlow<ArtworkColors?>(null)
+    val artworkColors = _artworkColors.asStateFlow()
+
+    fun artworkFor(trackId: String): String? = music.artworkUrl(trackId)
+
+    private suspend fun extractColors(url: String): ArtworkColors? {
+        val request = ImageRequest.Builder(getApplication<Application>())
+            .data(url)
+            .size(160)
+            .allowHardware(false) // Palette нужен доступ к пикселям
+            .build()
+        val result = imageLoader.execute(request) as? SuccessResult ?: return null
+        return withContext(Dispatchers.Default) {
+            var bmp = result.image.toBitmap()
+            if (Artwork.cropScaleFor(url) > 1f) {
+                // убираем чёрные полосы YouTube, берём центр
+                val h = (bmp.height / Artwork.cropScaleFor(url)).toInt()
+                val w = minOf(bmp.width, h)
+                bmp = Bitmap.createBitmap(bmp, (bmp.width - w) / 2, (bmp.height - h) / 2, w, h)
+            }
+            Palette.from(bmp).generate().toArtworkColors()
+        }
+    }
+
     init {
+        viewModelScope.launch {
+            combine(client.room, player.loading) { room, _ -> room?.current?.trackId?.let(music::artworkUrl) }
+                .distinctUntilChanged()
+                .collect { url ->
+                    _artworkUrl.value = url
+                    if (url == null) {
+                        if (client.room.value?.current == null) _artworkColors.value = null
+                    } else {
+                        runCatching { extractColors(url) }.getOrNull()?.let { _artworkColors.value = it }
+                    }
+                }
+        }
         viewModelScope.launch {
             client.events.collect { e ->
                 _message.value = when (e) {

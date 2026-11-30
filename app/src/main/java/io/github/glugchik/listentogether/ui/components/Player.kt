@@ -1,0 +1,321 @@
+package io.github.glugchik.listentogether.ui.components
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import coil3.ImageLoader
+import coil3.compose.AsyncImage
+import io.github.glugchik.listentogether.R
+import io.github.glugchik.listentogether.player.SyncPlayer
+import io.github.glugchik.listentogether.room.QueueItem
+import io.github.glugchik.listentogether.sources.Artwork
+
+/** Обложка с запасным значком ноты. Картинки — только с разрешённых серверов. */
+@Composable
+fun ArtworkImage(url: String?, loader: ImageLoader, size: Dp?, corner: Dp, modifier: Modifier = Modifier) {
+    val safe = Artwork.safe(url)
+    val base = (if (size != null) modifier.size(size) else modifier.fillMaxWidth().aspectRatio(1f))
+        .clip(RoundedCornerShape(corner))
+        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+    Box(base, contentAlignment = Alignment.Center) {
+        Icon(
+            painterResource(R.drawable.ic_music_note),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxSize(0.4f),
+        )
+        if (safe != null) {
+            val scale = Artwork.cropScaleFor(safe)
+            AsyncImage(
+                model = safe,
+                imageLoader = loader,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { scaleX = scale; scaleY = scale },
+            )
+        }
+    }
+}
+
+fun formatTime(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(s / 60, s % 60)
+}
+
+/** Мини-плеер внизу экрана. Нажатие раскрывает полный экран. */
+@Composable
+fun MiniPlayer(
+    track: QueueItem,
+    artworkUrl: String?,
+    loader: ImageLoader,
+    isPlaying: Boolean,
+    positionMs: Long,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onExpand: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(20.dp),
+        tonalElevation = 3.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onExpand),
+    ) {
+        Column {
+            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ArtworkImage(artworkUrl, loader, size = 48.dp, corner = 12.dp)
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .padding(horizontal = 12.dp),
+                ) {
+                    Text(track.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    track.artist?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    }
+                }
+                IconButton(onClick = onTogglePlay) {
+                    Icon(
+                        painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
+                        contentDescription = if (isPlaying) "Пауза" else "Играть",
+                    )
+                }
+                IconButton(onClick = onNext) {
+                    Icon(painterResource(R.drawable.ic_skip_next), contentDescription = "Следующий трек")
+                }
+            }
+            val d = track.durationMs
+            if (d != null && d > 0) {
+                LinearProgressIndicator(
+                    progress = { (positionMs.toFloat() / d).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .height(2.dp),
+                    drawStopIndicator = {},
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+        }
+    }
+}
+
+/** Полноэкранный «Сейчас играет». */
+@Composable
+fun NowPlayingScreen(
+    roomCode: String,
+    track: QueueItem,
+    nextUp: QueueItem?,
+    artworkUrl: String?,
+    loader: ImageLoader,
+    isPlaying: Boolean,
+    stats: SyncPlayer.Stats,
+    loading: Boolean,
+    error: String?,
+    canControl: Boolean,
+    showDebug: Boolean,
+    onCollapse: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onSeekBy: (Long) -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onNext: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    BackHandler(onBack = onCollapse)
+    val scheme = MaterialTheme.colorScheme
+    var dragFraction by remember { mutableStateOf<Float?>(null) }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(scheme.primaryContainer, scheme.background, scheme.background))),
+    ) {
+        Column(
+            Modifier
+                .safeDrawingPadding()
+                .padding(horizontal = 24.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onCollapse) {
+                    Icon(painterResource(R.drawable.ic_expand_more), contentDescription = "Свернуть")
+                }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("СЕЙЧАС ИГРАЕТ", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                    Text("Комната $roomCode", style = MaterialTheme.typography.labelLarge)
+                }
+                Spacer(Modifier.width(48.dp))
+            }
+
+            Spacer(Modifier.weight(0.6f))
+            // Обложка чуть «дышит»: на паузе становится меньше.
+            val pad by animateDpAsState(if (isPlaying) 0.dp else 24.dp, spring(dampingRatio = 0.6f), label = "art")
+            ArtworkImage(
+                artworkUrl,
+                loader,
+                size = null,
+                corner = 28.dp,
+                modifier = Modifier
+                    .padding(pad)
+                    .shadow(24.dp, RoundedCornerShape(28.dp)),
+            )
+            Spacer(Modifier.weight(0.6f))
+
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    track.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.basicMarquee(),
+                )
+                track.artist?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = scheme.onSurfaceVariant, maxLines = 1) }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            when {
+                error != null -> Column(Modifier.fillMaxWidth()) {
+                    Text(error, color = scheme.error)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = onRetry) { Text("Повторить") }
+                        OutlinedButton(onClick = onNext) { Text("Следующий") }
+                    }
+                }
+                loading -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text("  Загружаем трек…", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+
+            val duration = track.durationMs
+            if (duration != null && duration > 0) {
+                WavySeekBar(
+                    fraction = stats.positionMs.toFloat() / duration,
+                    playing = isPlaying,
+                    color = scheme.primary,
+                    onSeek = { onSeekTo((it * duration).toLong()) },
+                    onDragFraction = { dragFraction = it },
+                )
+                val shownPos = dragFraction?.let { (it * duration).toLong() } ?: stats.positionMs
+                Row(Modifier.fillMaxWidth()) {
+                    Text(formatTime(shownPos), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                    Spacer(Modifier.weight(1f))
+                    Text(formatTime(duration), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { onSeekBy(-10_000) }, enabled = canControl, modifier = Modifier.size(56.dp)) {
+                    Icon(painterResource(R.drawable.ic_rewind), contentDescription = "Назад на 10 секунд", modifier = Modifier.size(32.dp))
+                }
+                PlayButton(isPlaying, enabled = canControl, onClick = onTogglePlay)
+                IconButton(onClick = { onSeekBy(10_000) }, enabled = canControl, modifier = Modifier.size(56.dp)) {
+                    Icon(painterResource(R.drawable.ic_forward), contentDescription = "Вперёд на 10 секунд", modifier = Modifier.size(32.dp))
+                }
+                IconButton(onClick = onNext, enabled = canControl, modifier = Modifier.size(56.dp)) {
+                    Icon(painterResource(R.drawable.ic_skip_next), contentDescription = "Следующий трек", modifier = Modifier.size(32.dp))
+                }
+            }
+            if (!canControl) {
+                Text("Плеером управляет только хост", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            }
+
+            Spacer(Modifier.weight(0.4f))
+            nextUp?.let {
+                Surface(color = scheme.surfaceContainer, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.ic_queue_music), contentDescription = null, tint = scheme.onSurfaceVariant)
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text("Далее", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                            Text(it.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+            if (showDebug) {
+                Text(
+                    "расхождение ${stats.driftMs ?: "—"} мс · скорость ${"%.3f".format(stats.speed)} · перемоток ${stats.seeks}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+/** Большая кнопка «играть/пауза»: на паузе круглая, во время игры — скруглённый квадрат. */
+@Composable
+private fun PlayButton(isPlaying: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val corner by animateDpAsState(if (isPlaying) 24.dp else 40.dp, spring(dampingRatio = 0.5f), label = "corner")
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(corner),
+        color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+        modifier = Modifier.size(80.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
+                contentDescription = if (isPlaying) "Пауза" else "Играть",
+                modifier = Modifier.size(40.dp),
+            )
+        }
+    }
+}

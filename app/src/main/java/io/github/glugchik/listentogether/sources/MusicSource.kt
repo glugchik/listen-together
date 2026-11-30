@@ -6,6 +6,7 @@ import io.github.glugchik.listentogether.room.TrackInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
@@ -35,6 +36,8 @@ data class SearchResult(
     val title: String,
     val artist: String?,
     val durationMs: Long?,
+    /** Маленькая обложка для списка (только с разрешённых серверов). */
+    val thumbnailUrl: String? = null,
 )
 
 /**
@@ -75,6 +78,7 @@ class MusicSource(http: OkHttpClient) : TrackSource {
                 title = it.name,
                 artist = it.uploaderName?.takeIf(String::isNotBlank),
                 durationMs = it.duration.takeIf { d -> d > 0 }?.times(1000),
+                thumbnailUrl = pickImage(it.thumbnails, targetPx = 240),
             )
         }
     }
@@ -132,6 +136,7 @@ class MusicSource(http: OkHttpClient) : TrackSource {
             },
         ) ?: throw TrackUnavailableException("У этого трека нет подходящего звука")
 
+        pickImage(info.thumbnails, targetPx = 720)?.let { synchronized(artworkCache) { artworkCache[trackId] = it } }
         val s = streams[chosen.index]
         val stream = PlayableStream(
             uri = Uri.parse(s.content),
@@ -140,6 +145,21 @@ class MusicSource(http: OkHttpClient) : TrackSource {
         synchronized(cache) { cache[trackId] = Cached(stream, System.currentTimeMillis()) }
         stream
     }
+
+    /** Адреса больших обложек, узнанные при получении потока (нужно для SoundCloud). */
+    private val artworkCache = object : LinkedHashMap<String, String>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 100
+    }
+
+    /** Обложка трека: YouTube — сразу по id, SoundCloud — из уже полученных данных о треке. */
+    fun artworkUrl(trackId: String): String? =
+        Artwork.forTrackId(trackId) ?: synchronized(artworkCache) { artworkCache[trackId] }
+
+    /** Картинка подходящего размера и только с разрешённого сервера. */
+    private fun pickImage(images: List<Image>, targetPx: Int): String? =
+        images.filter { Artwork.isAllowed(it.url) }
+            .minByOrNull { img -> img.height.takeIf { it > 0 }?.let { kotlin.math.abs(it - targetPx) } ?: 10_000 }
+            ?.url
 
     override fun invalidate(trackId: String) {
         synchronized(cache) { cache.remove(trackId) }
