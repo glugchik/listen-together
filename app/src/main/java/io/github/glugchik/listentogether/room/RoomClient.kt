@@ -97,6 +97,15 @@ class RoomClient(
     fun next(currentItemId: String?) = send(ClientMessage.Next(currentItemId))
     fun queueAdd(track: TrackInput) = send(ClientMessage.QueueAdd(track))
 
+    fun queueRemove(itemId: String) = send(ClientMessage.QueueRemove(itemId))
+    fun queueMove(itemId: String, toIndex: Int) = send(ClientMessage.QueueMove(itemId, toIndex.coerceAtLeast(0)))
+
+    // ---------- Только для хоста (нужен hostToken) ----------
+
+    fun kick(memberId: String) { hostToken()?.let { send(ClientMessage.Kick(it, memberId)) } }
+    fun ban(memberId: String) { hostToken()?.let { send(ClientMessage.Ban(it, memberId)) } }
+    fun transferHost(memberId: String) { hostToken()?.let { send(ClientMessage.TransferHost(it, memberId)) } }
+
     fun setControlMode(mode: ControlMode) {
         hostToken()?.let { send(ClientMessage.SetControlMode(it, mode)) }
     }

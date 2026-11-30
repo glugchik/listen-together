@@ -45,6 +45,8 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     val savedServer: String
         get() = if (canEditServer) prefs.getString("server", null) ?: defaultServerUrl else defaultServerUrl
     val savedNick: String get() = prefs.getString("nick", null) ?: ""
+    /** Код последней комнаты — чтобы быстро вернуться, если выкинуло или вышли случайно. */
+    val savedCode: String get() = prefs.getString("code", null) ?: ""
 
     private fun remember(serverUrl: String, nick: String) {
         prefs.edit().putString("server", serverUrl.trim()).putString("nick", nick.trim()).apply()
@@ -106,6 +108,10 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        // Запоминаем код и созданной комнаты тоже.
+        viewModelScope.launch {
+            client.room.collect { r -> r?.code?.let { prefs.edit().putString("code", it).apply() } }
+        }
         viewModelScope.launch {
             combine(client.room, player.loading) { room, _ -> room?.current?.trackId?.let(music::artworkUrl) }
                 .distinctUntilChanged()
@@ -149,6 +155,7 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     fun join(serverUrl: String, code: String, nick: String, password: String) {
         validate(nick, password, code)?.let { _message.value = it; return }
         remember(serverUrl, nick)
+        prefs.edit().putString("code", Validation.normalizeCode(code)).apply()
         runCatching { client.join(serverUrl, code, nick, password.ifEmpty { null }) }
             .onFailure { _message.value = it.message }
     }
@@ -213,6 +220,25 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun retryTrack() = player.retry()
+
+    // ---------- Очередь ----------
+
+    fun removeFromQueue(itemId: String) = client.queueRemove(itemId)
+
+    fun moveInQueue(itemId: String, toIndex: Int) = client.queueMove(itemId, toIndex)
+
+    /** Сыграть трек из очереди прямо сейчас: ставим его первым и переключаем. */
+    fun playNow(itemId: String) {
+        val room = client.room.value ?: return
+        client.queueMove(itemId, 0)
+        client.next(room.current?.id)
+    }
+
+    // ---------- Участники (только хост) ----------
+
+    fun kick(memberId: String) = client.kick(memberId)
+    fun ban(memberId: String) = client.ban(memberId)
+    fun makeHost(memberId: String) = client.transferHost(memberId)
 
     fun togglePlay() {
         val state = client.room.value ?: return

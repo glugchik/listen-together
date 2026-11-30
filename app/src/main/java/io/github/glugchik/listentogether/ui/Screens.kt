@@ -1,5 +1,19 @@
 package io.github.glugchik.listentogether.ui
 
+import android.content.Intent
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import io.github.glugchik.listentogether.room.MemberView
+import io.github.glugchik.listentogether.ui.components.QueueList
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -104,7 +118,7 @@ fun App(vm: RoomViewModel) {
 private fun EntryScreen(vm: RoomViewModel, busy: Boolean) {
     var server by rememberSaveable { mutableStateOf(vm.savedServer) }
     var nick by rememberSaveable { mutableStateOf(vm.savedNick) }
-    var code by rememberSaveable { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf(vm.savedCode) }
     var password by rememberSaveable { mutableStateOf("") }
 
     Spacer(Modifier.height(24.dp))
@@ -172,6 +186,12 @@ private fun EntryScreen(vm: RoomViewModel, busy: Boolean) {
 
 // ---------------- Комната ----------------
 
+private enum class Tab(val title: String, val icon: Int) {
+    ROOM("Комната", R.drawable.ic_home),
+    SEARCH("Поиск", R.drawable.ic_search),
+    QUEUE("Очередь", R.drawable.ic_queue_music),
+}
+
 @Composable
 private fun RoomScreen(vm: RoomViewModel, room: RoomState, connection: RoomClient.Connection) {
     val stats by vm.player.stats.collectAsStateWithLifecycle()
@@ -180,124 +200,67 @@ private fun RoomScreen(vm: RoomViewModel, room: RoomState, connection: RoomClien
     val loading by vm.player.loading.collectAsStateWithLifecycle()
     val artworkUrl by vm.artworkUrl.collectAsStateWithLifecycle()
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val isHost = vm.isHost()
+    var tab by rememberSaveable { mutableStateOf(Tab.ROOM) }
+    // Хост ли я — по данным комнаты (обновляется сразу после передачи роли).
+    val isHost = room.members.any { it.id == memberId && it.isHost }
     val canControl = room.controlMode == ControlMode.ALL || isHost
     val track = room.current
 
     Box(Modifier.fillMaxSize()) {
-        Column(
-            Modifier
-                .safeDrawingPadding()
-                .padding(horizontal = 16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // Шапка: код комнаты и выход
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text("Комната", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(room.code, fontSize = 32.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, letterSpacing = 3.sp)
-                }
-                if (room.hasPassword) Icon(painterResource(R.drawable.ic_lock), "С паролем", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                IconButton(onClick = vm::leave) { Icon(painterResource(R.drawable.ic_logout), "Выйти из комнаты") }
-            }
-            if (connection == RoomClient.Connection.RECONNECTING) {
-                Text("Связь потеряна, переподключаемся…", color = MaterialTheme.colorScheme.error)
-            }
-
-            // Участники
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(R.drawable.ic_people), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("${room.members.size}", style = MaterialTheme.typography.labelLarge)
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                room.members.take(6).forEach { m ->
-                    // Ники — только обычный текст.
-                    AssistChip(
-                        onClick = {},
-                        label = { Text(m.nick + if (m.id == memberId) " (вы)" else "", maxLines = 1) },
-                        leadingIcon = {
-                            Box(
-                                Modifier
-                                    .size(22.dp)
-                                    .background(if (m.isHost) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant, CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    m.nick.take(1).uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (m.isHost) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        },
-                    )
-                }
-            }
-            if (isHost) {
-                TextButton(onClick = vm::toggleControlMode) {
-                    Text(if (room.controlMode == ControlMode.ALL) "Сейчас управляют все · сделать «только я»" else "Сейчас управляю только я · разрешить всем")
-                }
-            } else if (room.controlMode == ControlMode.HOST) {
-                Text("Плеером управляет только хост", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-
-            if (track == null) {
-                Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Пока тихо", style = MaterialTheme.typography.titleMedium)
-                        Text("Найдите песню ниже — она заиграет у всех в комнате", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (RoomViewModel.canEditServer) {
-                            OutlinedButton(onClick = vm::addTestTrack) { Text("Тестовый метроном") }
-                        }
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                Column {
+                    if (track != null) {
+                        MiniPlayer(
+                            track = track,
+                            artworkUrl = artworkUrl,
+                            loader = vm.imageLoader,
+                            isPlaying = room.isPlaying,
+                            positionMs = stats.positionMs,
+                            onTogglePlay = vm::togglePlay,
+                            onNext = vm::next,
+                            onExpand = { expanded = true },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
                     }
-                }
-            }
-
-            // Очередь
-            if (room.queue.isNotEmpty()) {
-                Text("Далее в очереди", style = MaterialTheme.typography.titleMedium)
-                room.queue.forEach { item ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        ArtworkImage(vm.artworkFor(item.trackId), vm.imageLoader, size = 44.dp, corner = 10.dp)
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .padding(start = 12.dp),
-                        ) {
-                            Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                listOfNotNull(item.artist, item.durationMs?.let(::formatTime)).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                        Tab.entries.forEach { t ->
+                            NavigationBarItem(
+                                selected = tab == t,
+                                onClick = { tab = t },
+                                icon = {
+                                    if (t == Tab.QUEUE && room.queue.isNotEmpty()) {
+                                        BadgedBox(badge = { Badge { Text("${room.queue.size}") } }) {
+                                            Icon(painterResource(t.icon), null)
+                                        }
+                                    } else {
+                                        Icon(painterResource(t.icon), null)
+                                    }
+                                },
+                                label = { Text(t.title) },
                             )
                         }
                     }
                 }
+            },
+        ) { padding ->
+            Column(
+                Modifier
+                    .padding(padding)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                RoomHeader(vm, room, connection)
+                when (tab) {
+                    Tab.ROOM -> RoomTab(vm, room, memberId, isHost, onOpenSearch = { tab = Tab.SEARCH })
+                    Tab.SEARCH -> SearchPanel(vm)
+                    Tab.QUEUE -> QueueTab(vm, room, canControl, onOpenSearch = { tab = Tab.SEARCH })
+                }
+                Spacer(Modifier.height(16.dp))
             }
-
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
-            SearchPanel(vm)
-            // место под мини-плеер
-            Spacer(Modifier.height(if (track != null) 110.dp else 24.dp))
-        }
-
-        // Мини-плеер внизу
-        if (track != null) {
-            MiniPlayer(
-                track = track,
-                artworkUrl = artworkUrl,
-                loader = vm.imageLoader,
-                isPlaying = room.isPlaying,
-                positionMs = stats.positionMs,
-                onTogglePlay = vm::togglePlay,
-                onNext = vm::next,
-                onExpand = { expanded = true },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            )
         }
 
         // Полный экран «Сейчас играет»
@@ -329,6 +292,205 @@ private fun RoomScreen(vm: RoomViewModel, room: RoomState, connection: RoomClien
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun RoomHeader(vm: RoomViewModel, room: RoomState, connection: RoomClient.Connection) {
+    val context = LocalContext.current
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("Комната", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(room.code, fontSize = 30.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, letterSpacing = 3.sp)
+                if (room.hasPassword) {
+                    Icon(painterResource(R.drawable.ic_lock), "С паролем", Modifier.padding(start = 8.dp).size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        // Поделиться кодом через любой мессенджер (стандартное окно Android, без разрешений).
+        IconButton(onClick = {
+            val send = Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, "Заходи слушать музыку вместе! Код комнаты: ${room.code}")
+            context.startActivity(Intent.createChooser(send, "Поделиться кодом"))
+        }) { Icon(painterResource(R.drawable.ic_share), "Поделиться кодом") }
+        IconButton(onClick = vm::leave) { Icon(painterResource(R.drawable.ic_logout), "Выйти из комнаты") }
+    }
+    if (connection == RoomClient.Connection.RECONNECTING) {
+        Text("Связь потеряна, переподключаемся…", color = MaterialTheme.colorScheme.error)
+    }
+}
+
+@Composable
+private fun RoomTab(vm: RoomViewModel, room: RoomState, memberId: String?, isHost: Boolean, onOpenSearch: () -> Unit) {
+    var confirm by remember { mutableStateOf<Pair<String, MemberView>?>(null) }
+
+    if (room.current == null) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Пока тихо", style = MaterialTheme.typography.titleMedium)
+                Text("Найдите песню — она заиграет у всех в комнате", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onOpenSearch) { Text("Найти музыку") }
+                    if (RoomViewModel.canEditServer) OutlinedButton(onClick = vm::addTestTrack) { Text("Метроном") }
+                }
+            }
+        }
+    }
+
+    // Режим управления
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Кто управляет плеером", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    if (room.controlMode == ControlMode.ALL) "Все участники" else "Только хост",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (isHost) {
+                Switch(checked = room.controlMode == ControlMode.HOST, onCheckedChange = { vm.toggleControlMode() })
+            }
+        }
+    }
+
+    Text("Участники · ${room.members.size}", style = MaterialTheme.typography.titleMedium)
+    room.members.forEach { m ->
+        MemberRow(
+            member = m,
+            isMe = m.id == memberId,
+            showActions = isHost && m.id != memberId,
+            onMakeHost = { confirm = "host" to m },
+            onKick = { vm.kick(m.id) },
+            onBan = { confirm = "ban" to m },
+        )
+    }
+
+    confirm?.let { (action, m) ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(if (action == "ban") "Заблокировать ${m.nick}?" else "Сделать ${m.nick} хостом?") },
+            text = {
+                Text(
+                    if (action == "ban") {
+                        "Участник будет удалён из комнаты и не сможет вернуться с этого же интернет-адреса."
+                    } else {
+                        "Вы перестанете быть хостом: управлять участниками и режимом будет ${m.nick}."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (action == "ban") vm.ban(m.id) else vm.makeHost(m.id)
+                    confirm = null
+                }) { Text(if (action == "ban") "Заблокировать" else "Передать") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Отмена") } },
+        )
+    }
+}
+
+@Composable
+private fun MemberRow(
+    member: MemberView,
+    isMe: Boolean,
+    showActions: Boolean,
+    onMakeHost: () -> Unit,
+    onKick: () -> Unit,
+    onBan: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(40.dp)
+                .background(if (member.isHost) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            // Ники — только обычный текст.
+            Text(
+                member.nick.take(1).uppercase(),
+                style = MaterialTheme.typography.titleMedium,
+                color = if (member.isHost) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(member.nick + if (isMe) " (вы)" else "", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (member.isHost) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(R.drawable.ic_star), null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                    Text(" хост", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+        if (showActions) {
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_more), "Действия с участником") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Сделать хостом") },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_star), null, Modifier.size(20.dp)) },
+                        onClick = { menu = false; onMakeHost() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Удалить из комнаты") },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_person_remove), null, Modifier.size(20.dp)) },
+                        onClick = { menu = false; onKick() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Заблокировать") },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_block), null, Modifier.size(20.dp)) },
+                        onClick = { menu = false; onBan() },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueTab(vm: RoomViewModel, room: RoomState, canControl: Boolean, onOpenSearch: () -> Unit) {
+    val nickOf: (String) -> String = { id -> room.members.firstOrNull { it.id == id }?.nick ?: "кто-то ушедший" }
+    room.current?.let { cur ->
+        Text("Сейчас играет", style = MaterialTheme.typography.titleMedium)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ArtworkImage(vm.artworkFor(cur.trackId), vm.imageLoader, size = 56.dp, corner = 12.dp)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(cur.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    listOfNotNull(cur.artist, "добавил(а) ${nickOf(cur.addedBy)}").joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Далее · ${room.queue.size}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        if (canControl && room.queue.size > 1) {
+            Text("удерживайте трек, чтобы перетащить", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    if (room.queue.isEmpty()) {
+        Text("Очередь пуста", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedButton(onClick = onOpenSearch) { Text("Добавить музыку") }
+    } else {
+        QueueList(
+            queue = room.queue,
+            addedByName = { nickOf(it.addedBy) },
+            artworkFor = { vm.artworkFor(it.trackId) },
+            loader = vm.imageLoader,
+            canEdit = canControl,
+            onMove = vm::moveInQueue,
+            onRemove = vm::removeFromQueue,
+            onPlayNow = vm::playNow,
+        )
+    }
+    if (!canControl) {
+        Text("Менять очередь может только хост", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
