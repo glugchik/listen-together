@@ -2,6 +2,7 @@ package io.github.glugchik.listentogether.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -197,14 +198,15 @@ fun NowPlayingScreen(
 
             Spacer(Modifier.weight(0.6f))
             // Обложка чуть «дышит»: на паузе становится меньше.
-            val pad by animateDpAsState(if (isPlaying) 0.dp else 24.dp, spring(dampingRatio = 0.6f), label = "art")
+            // Масштаб, а не отступ: пружина может «перелететь» за 0, а отрицательный отступ роняет приложение.
+            val artScale by animateFloatAsState(if (isPlaying) 1f else 0.88f, spring(dampingRatio = 0.6f), label = "art")
             ArtworkImage(
                 artworkUrl,
                 loader,
                 size = null,
                 corner = 28.dp,
                 modifier = Modifier
-                    .padding(pad)
+                    .graphicsLayer { scaleX = artScale; scaleY = artScale }
                     .shadow(24.dp, RoundedCornerShape(28.dp)),
             )
             Spacer(Modifier.weight(0.6f))
@@ -301,7 +303,8 @@ fun NowPlayingScreen(
 /** Большая кнопка «играть/пауза»: на паузе круглая, во время игры — скруглённый квадрат. */
 @Composable
 private fun PlayButton(isPlaying: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val corner by animateDpAsState(if (isPlaying) 24.dp else 40.dp, spring(dampingRatio = 0.5f), label = "corner")
+    val cornerAnim by animateDpAsState(if (isPlaying) 24.dp else 40.dp, spring(dampingRatio = 0.5f), label = "corner")
+    val corner = cornerAnim.coerceAtLeast(0.dp)
     Surface(
         onClick = onClick,
         enabled = enabled,

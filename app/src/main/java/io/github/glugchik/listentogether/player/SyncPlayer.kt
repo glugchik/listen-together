@@ -5,6 +5,9 @@ import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import android.net.Uri
+import io.github.glugchik.listentogether.sources.Artwork
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -72,6 +75,9 @@ class SyncPlayer(
             /* handleAudioFocus = */ true,
         )
         .build()
+
+    /** Сам плеер — для уведомления и кнопок на экране блокировки (через RoomControlledPlayer). */
+    val exoPlayer: Player get() = player
 
     private val _stats = MutableStateFlow(Stats())
     val stats: StateFlow<Stats> = _stats.asStateFlow()
@@ -156,7 +162,7 @@ class SyncPlayer(
         val expected = SyncMath.expectedPosition(state, clock.serverNow(now))
 
         if (state.isPlaying && !player.playWhenReady) {
-            seekTo(expected, now, playing = true)
+            seekTo(expected, now, playing = true, learn = false)
             player.playWhenReady = true
         } else if (!state.isPlaying && player.playWhenReady) {
             player.playWhenReady = false
@@ -192,7 +198,8 @@ class SyncPlayer(
         val smoothed = driftFilter.add(drift)
         if (!driftFilter.isReady) return
         if (state.isPlaying) seekLead.onSettledDrift(smoothed)
-        when (val c = SyncMath.correction(expected + smoothed, expected, state.isPlaying)) {
+        val correcting = abs(player.playbackParameters.speed - 1f) > 0.001f
+        when (val c = SyncMath.correction(expected + smoothed, expected, state.isPlaying, correcting)) {
             SyncMath.Correction.None -> Unit
             is SyncMath.Correction.Seek ->
                 if (!state.isPlaying || now - lastSeekAt >= SyncMath.MIN_SEEK_INTERVAL_MS) {
@@ -223,7 +230,19 @@ class SyncPlayer(
                 _loadError.value = LoadError(itemId, msg)
                 return@launch
             }
-            val item = MediaItem.Builder().setUri(stream.uri).apply { stream.mimeType?.let(::setMimeType) }.build()
+            // Название и обложка — для уведомления, экрана блокировки и Bluetooth-магнитол.
+            val track = room.value?.current?.takeIf { it.id == itemId }
+            val metadata = MediaMetadata.Builder()
+                .setTitle(track?.title)
+                .setArtist(track?.artist)
+                .setArtworkUri(Artwork.safe(source.artworkUrl(trackId))?.let(Uri::parse))
+                .build()
+            val item = MediaItem.Builder()
+                .setUri(stream.uri)
+                .setMediaId(itemId)
+                .setMediaMetadata(metadata)
+                .apply { stream.mimeType?.let(::setMimeType) }
+                .build()
             player.setMediaItem(item)
             player.playWhenReady = false
             player.prepare()
@@ -235,11 +254,11 @@ class SyncPlayer(
     }
 
     /** Перемотка; во время игры — с упреждением на время самой перемотки. */
-    private fun seekTo(positionMs: Long, now: Long, playing: Boolean) {
+    private fun seekTo(positionMs: Long, now: Long, playing: Boolean, learn: Boolean = true) {
         val target = if (playing) positionMs + seekLead.leadMs else positionMs
         val duration = room.value?.current?.durationMs
         player.seekTo(if (duration != null) target.coerceAtMost(duration) else target)
-        if (playing) seekLead.onSeekWhilePlaying()
+        if (playing) seekLead.onSeekWhilePlaying(learn)
         lastSeekAt = now
         setSpeed(1f)
         seeks++

@@ -11,12 +11,16 @@ object SyncMath {
     const val SEEK_THRESHOLD_MS = 300L
     /** Расхождение больше этого — явный скачок (перемотка, смена трека), перематываем сразу без сглаживания. */
     const val JUMP_THRESHOLD_MS = 1000L
-    /** Расхождение меньше этого — не трогаем вообще. */
-    const val DEADBAND_MS = 40L
-    /** Максимальное изменение скорости: ±3%, на слух почти незаметно. */
-    const val MAX_SPEED_DELTA = 0.03f
+    /**
+     * Подстройка скоростью с «гистерезисом»: начинаем, только когда расхождение заметное (больше START),
+     * и прекращаем, когда оно стало совсем маленьким (меньше STOP). Так плеер не дёргается из-за шума измерений.
+     */
+    const val START_CORRECT_MS = 80L
+    const val STOP_CORRECT_MS = 30L
+    /** Максимальное изменение скорости: ±1,5% — на слух не заметно. */
+    const val MAX_SPEED_DELTA = 0.015f
     /** За сколько секунд стараемся «догнать» расхождение изменением скорости. */
-    const val CATCH_UP_SECONDS = 3f
+    const val CATCH_UP_SECONDS = 4f
 
     /** Где сейчас должен играть трек по общим часам комнаты. */
     fun expectedPosition(state: RoomState, serverNow: Long): Long {
@@ -63,9 +67,13 @@ object SyncMath {
             private set
         private var awaitingResult = false
 
-        /** Перемотка во время игры: потом надо посмотреть, насколько промахнулись. */
-        fun onSeekWhilePlaying() {
-            awaitingResult = true
+        /**
+         * Перемотка во время игры: потом надо посмотреть, насколько промахнулись.
+         * learn = false для перемотки при старте воспроизведения: туда входит ещё и загрузка потока,
+         * а не только сама перемотка — по ней учиться нельзя, упреждение раздуется.
+         */
+        fun onSeekWhilePlaying(learn: Boolean = true) {
+            awaitingResult = learn
         }
 
         /** Первое надёжное расхождение после перемотки (минус — отстаём). */
@@ -73,7 +81,7 @@ object SyncMath {
             if (!awaitingResult) return
             awaitingResult = false
             // Подстраиваем не на всё расхождение сразу, чтобы шум не раскачивал.
-            leadMs = (leadMs - driftMs * 8 / 10).coerceIn(0, maxLeadMs)
+            leadMs = (leadMs - driftMs / 2).coerceIn(0, maxLeadMs)
         }
     }
 
@@ -87,16 +95,17 @@ object SyncMath {
      * Что сделать с плеером.
      * driftMs = фактическая позиция − ожидаемая (плюс — спешим, минус — отстаём).
      */
-    fun correction(actualMs: Long, expectedMs: Long, isPlaying: Boolean): Correction {
+    fun correction(actualMs: Long, expectedMs: Long, isPlaying: Boolean, correcting: Boolean = false): Correction {
         val drift = actualMs - expectedMs
         if (!isPlaying) {
             return if (abs(drift) > SEEK_THRESHOLD_MS) Correction.Seek(expectedMs) else Correction.None
         }
+        val deadband = if (correcting) STOP_CORRECT_MS else START_CORRECT_MS
         return when {
             abs(drift) > SEEK_THRESHOLD_MS -> Correction.Seek(expectedMs)
-            abs(drift) <= DEADBAND_MS -> Correction.Speed(1f)
+            abs(drift) <= deadband -> Correction.Speed(1f)
             else -> {
-                // Отстаём на 150 мс → за 3 секунды надо догнать 150 мс → скорость 1.05, ограничиваем до 1.03.
+                // Отстаём на 150 мс → за 4 секунды надо догнать 150 мс → скорость ~1.04, ограничиваем до 1.015.
                 val delta = (-drift / 1000f / CATCH_UP_SECONDS).coerceIn(-MAX_SPEED_DELTA, MAX_SPEED_DELTA)
                 Correction.Speed(1f + delta)
             }

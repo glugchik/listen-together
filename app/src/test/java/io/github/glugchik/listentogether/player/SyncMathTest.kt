@@ -44,18 +44,22 @@ class SyncMathTest {
     }
 
     @Test
-    fun `крошечное расхождение — нормальная скорость`() {
-        assertEquals(Correction.Speed(1f), SyncMath.correction(10_035, 10_000, isPlaying = true))
+    fun `небольшое расхождение — нормальная скорость (гистерезис)`() {
+        // пока не подстраиваемся — терпим до 80 мс
+        assertEquals(Correction.Speed(1f), SyncMath.correction(10_070, 10_000, isPlaying = true, correcting = false))
+        // уже подстраиваемся — продолжаем, пока не станет меньше 30 мс
+        assertTrue((SyncMath.correction(10_070, 10_000, isPlaying = true, correcting = true) as Correction.Speed).speed < 1f)
+        assertEquals(Correction.Speed(1f), SyncMath.correction(10_025, 10_000, isPlaying = true, correcting = true))
     }
 
     @Test
-    fun `отстаём — чуть быстрее, спешим — чуть медленнее, не больше 3 процентов`() {
+    fun `отстаём — чуть быстрее, спешим — чуть медленнее, не больше 1,5 процента`() {
         val behind = SyncMath.correction(9_850, 10_000, isPlaying = true) as Correction.Speed
         val ahead = SyncMath.correction(10_150, 10_000, isPlaying = true) as Correction.Speed
-        assertTrue(behind.speed > 1f && behind.speed <= 1.03f)
-        assertTrue(ahead.speed < 1f && ahead.speed >= 0.97f)
-        val small = SyncMath.correction(9_940, 10_000, isPlaying = true) as Correction.Speed
-        assertEquals(1.02f, small.speed, 0.001f)
+        assertEquals(1.015f, behind.speed, 0.0001f)
+        assertEquals(0.985f, ahead.speed, 0.0001f)
+        val small = SyncMath.correction(9_960, 10_000, isPlaying = true, correcting = true) as Correction.Speed
+        assertEquals(1.01f, small.speed, 0.001f)
     }
 
     @Test
@@ -83,7 +87,13 @@ class SyncMathTest {
             val residual = lead.leadMs - latency // отстаём, если упреждение меньше задержки
             lead.onSettledDrift(residual)
         }
+        repeat(4) { lead.onSeekWhilePlaying(); lead.onSettledDrift(lead.leadMs - latency) }
         assertTrue("lead=${lead.leadMs}", kotlin.math.abs(lead.leadMs - latency) < 20)
+        // перемотка при старте (с загрузкой потока) не учит упреждение
+        val learned = lead.leadMs
+        lead.onSeekWhilePlaying(learn = false)
+        lead.onSettledDrift(-2000)
+        assertEquals(learned, lead.leadMs)
         // без перемотки результат не учитывается
         val before = lead.leadMs
         lead.onSettledDrift(-500)

@@ -1,47 +1,37 @@
 package io.github.glugchik.listentogether.ui
 
 import android.app.Application
-import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.glugchik.listentogether.BuildConfig
-import io.github.glugchik.listentogether.player.SyncMath
-import io.github.glugchik.listentogether.player.SyncPlayer
+import io.github.glugchik.listentogether.session
 import io.github.glugchik.listentogether.room.ControlMode
-import io.github.glugchik.listentogether.room.EncryptedHostTokenStore
 import io.github.glugchik.listentogether.room.RoomClient
 import io.github.glugchik.listentogether.room.Validation
 import io.github.glugchik.listentogether.sources.MusicService
 import io.github.glugchik.listentogether.sources.MusicSource
 import io.github.glugchik.listentogether.sources.SearchResult
+import io.github.glugchik.listentogether.sources.ShareLinks
+import io.github.glugchik.listentogether.sources.SharedLink
 import io.github.glugchik.listentogether.sources.TestTrack
 import io.github.glugchik.listentogether.sources.TrackUnavailableException
-import android.graphics.Bitmap
-import androidx.palette.graphics.Palette
-import coil3.ImageLoader
-import coil3.request.ImageRequest
-import coil3.request.SuccessResult
-import coil3.request.allowHardware
-import coil3.toBitmap
-import io.github.glugchik.listentogether.sources.Artwork
-import io.github.glugchik.listentogether.ui.theme.ArtworkColors
-import io.github.glugchik.listentogether.ui.theme.toArtworkColors
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
 
 class RoomViewModel(app: Application) : AndroidViewModel(app) {
-    private val localClock: () -> Long = SystemClock::elapsedRealtime
-    private val http = OkHttpClient()
+    /** Комната и плеер живут в общем объекте приложения — экран только показывает их. */
+    private val session = app.session
+    private val prefs = session.prefs
+    private val music = session.music
+    val client = session.client
+    val player = session.player
+    val imageLoader = session.imageLoader
+    val artworkUrl = session.artworkUrl
+    val artworkColors = session.artworkColors
 
     /** Адрес сервера и ник запоминаем между запусками (это не секреты). */
-    private val prefs = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
     val savedServer: String
         get() = if (canEditServer) prefs.getString("server", null) ?: defaultServerUrl else defaultServerUrl
     val savedNick: String get() = prefs.getString("nick", null) ?: ""
@@ -51,78 +41,48 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     private fun remember(serverUrl: String, nick: String) {
         prefs.edit().putString("server", serverUrl.trim()).putString("nick", nick.trim()).apply()
     }
-    private val music = MusicSource(http)
-
-    val client = RoomClient(
-        hostTokens = EncryptedHostTokenStore(app),
-        allowInsecure = BuildConfig.ALLOW_INSECURE_WS,
-        localClock = localClock,
-    )
-
-    val player = SyncPlayer(
-        context = app,
-        scope = viewModelScope,
-        room = client.room,
-        clock = client.clock,
-        localClock = localClock,
-        source = music,
-        http = http,
-        onTrackEnded = { itemId -> client.next(itemId) },
-    ).also { it.start() }
 
     /** Сообщение для пользователя (ошибка или событие). */
     private val _message = MutableStateFlow<String?>(null)
     val message = _message.asStateFlow()
 
-    // ---------- Обложка и цвета ----------
-
-    val imageLoader = ImageLoader(app)
-
-    /** Адрес обложки текущего трека (у SoundCloud появляется после загрузки трека). */
-    private val _artworkUrl = MutableStateFlow<String?>(null)
-    val artworkUrl = _artworkUrl.asStateFlow()
-
-    /** Цвета из обложки для темы приложения. */
-    private val _artworkColors = MutableStateFlow<ArtworkColors?>(null)
-    val artworkColors = _artworkColors.asStateFlow()
-
     fun artworkFor(trackId: String): String? = music.artworkUrl(trackId)
 
-    private suspend fun extractColors(url: String): ArtworkColors? {
-        val request = ImageRequest.Builder(getApplication<Application>())
-            .data(url)
-            .size(160)
-            .allowHardware(false) // Palette нужен доступ к пикселям
-            .build()
-        val result = imageLoader.execute(request) as? SuccessResult ?: return null
-        return withContext(Dispatchers.Default) {
-            var bmp = result.image.toBitmap()
-            if (Artwork.cropScaleFor(url) > 1f) {
-                // убираем чёрные полосы YouTube, берём центр
-                val h = (bmp.height / Artwork.cropScaleFor(url)).toInt()
-                val w = minOf(bmp.width, h)
-                bmp = Bitmap.createBitmap(bmp, (bmp.width - w) / 2, (bmp.height - h) / 2, w, h)
-            }
-            Palette.from(bmp).generate().toArtworkColors()
+    // ---------- «Поделиться → Listen Together» ----------
+
+    /** Ссылка, присланная до входа в комнату: добавим её сразу после входа. */
+    private var pendingShare: SharedLink? = null
+
+    fun handleShare(text: String?) {
+        val link = ShareLinks.parse(text)
+        if (link == null) {
+            _message.value = "Это не ссылка на трек YouTube, YouTube Music или SoundCloud"
+            return
+        }
+        if (client.room.value == null) {
+            pendingShare = link
+            _message.value = "Войдите в комнату — трек добавится в очередь автоматически"
+        } else {
+            addShared(link)
+        }
+    }
+
+    private fun addShared(link: SharedLink) {
+        viewModelScope.launch {
+            runCatching { music.toTrackInput(link) }
+                .onSuccess {
+                    client.queueAdd(it)
+                    _message.value = "Добавлено в очередь: ${it.title}"
+                }
+                .onFailure { _message.value = (it as? TrackUnavailableException)?.userMessage ?: "Не удалось добавить трек" }
         }
     }
 
     init {
-        // Запоминаем код и созданной комнаты тоже.
         viewModelScope.launch {
-            client.room.collect { r -> r?.code?.let { prefs.edit().putString("code", it).apply() } }
-        }
-        viewModelScope.launch {
-            combine(client.room, player.loading) { room, _ -> room?.current?.trackId?.let(music::artworkUrl) }
-                .distinctUntilChanged()
-                .collect { url ->
-                    _artworkUrl.value = url
-                    if (url == null) {
-                        if (client.room.value?.current == null) _artworkColors.value = null
-                    } else {
-                        runCatching { extractColors(url) }.getOrNull()?.let { _artworkColors.value = it }
-                    }
-                }
+            client.room.collect { r ->
+                if (r != null) pendingShare?.let { pendingShare = null; addShared(it) }
+            }
         }
         viewModelScope.launch {
             client.events.collect { e ->
@@ -240,32 +200,14 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     fun ban(memberId: String) = client.ban(memberId)
     fun makeHost(memberId: String) = client.transferHost(memberId)
 
-    fun togglePlay() {
-        val state = client.room.value ?: return
-        val pos = SyncMath.expectedPosition(state, client.clock.serverNow(localClock()))
-        if (state.isPlaying) client.pause(pos) else client.play(pos)
-    }
-
-    fun seekBy(deltaMs: Long) {
-        val state = client.room.value ?: return
-        val pos = SyncMath.expectedPosition(state, client.clock.serverNow(localClock()))
-        client.seek(pos + deltaMs)
-    }
-
-    fun seekTo(positionMs: Long) = client.seek(positionMs)
-
-    fun next() = client.next(client.room.value?.current?.id)
-
-    fun isHost(): Boolean = client.hostToken() != null
+    fun togglePlay() = session.togglePlay()
+    fun seekBy(deltaMs: Long) = session.seekBy(deltaMs)
+    fun seekTo(positionMs: Long) = session.seekTo(positionMs)
+    fun next() = session.next()
 
     fun toggleControlMode() {
         val mode = client.room.value?.controlMode ?: return
         client.setControlMode(if (mode == ControlMode.ALL) ControlMode.HOST else ControlMode.ALL)
-    }
-
-    override fun onCleared() {
-        player.release()
-        client.dispose()
     }
 
     private fun errorText(code: String) = when (code) {

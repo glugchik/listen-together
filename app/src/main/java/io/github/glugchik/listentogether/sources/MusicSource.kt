@@ -103,6 +103,26 @@ class MusicSource(http: OkHttpClient) : TrackSource {
         )
     }
 
+    /** Трек по ссылке из «Поделиться»: узнаём название, исполнителя и длительность. */
+    suspend fun toTrackInput(link: SharedLink): TrackInput = withContext(Dispatchers.IO) {
+        val (svc, url) = when (link) {
+            is SharedLink.YouTube -> ServiceList.YouTube to "https://www.youtube.com/watch?v=${link.videoId}"
+            is SharedLink.SoundCloud -> ServiceList.SoundCloud to link.url
+        }
+        val info = wrapErrors { StreamInfo.getInfo(svc, url) }
+        val trackId = when (link) {
+            is SharedLink.YouTube -> TrackId.youtube(link.videoId)
+            is SharedLink.SoundCloud -> TrackId.soundcloud(info.id)
+        } ?: throw TrackUnavailableException("Не удалось распознать трек")
+        TrackInput(
+            trackId = trackId.toString(),
+            title = info.name.take(200),
+            // У авто-каналов YouTube Music имя вида «Artist - Topic»
+            artist = info.uploaderName?.removeSuffix(" - Topic")?.takeIf(String::isNotBlank)?.take(100),
+            durationMs = info.duration.takeIf { it > 0 }?.times(1000),
+        )
+    }
+
     override suspend fun resolve(trackId: String): PlayableStream = withContext(Dispatchers.IO) {
         if (trackId == TestTrack.TRACK_ID) return@withContext TestTrack.stream
         synchronized(cache) { cache[trackId] }?.takeIf { System.currentTimeMillis() - it.at < CACHE_MS }?.let {
@@ -152,7 +172,7 @@ class MusicSource(http: OkHttpClient) : TrackSource {
     }
 
     /** Обложка трека: YouTube — сразу по id, SoundCloud — из уже полученных данных о треке. */
-    fun artworkUrl(trackId: String): String? =
+    override fun artworkUrl(trackId: String): String? =
         Artwork.forTrackId(trackId) ?: synchronized(artworkCache) { artworkCache[trackId] }
 
     /** Картинка подходящего размера и только с разрешённого сервера. */
