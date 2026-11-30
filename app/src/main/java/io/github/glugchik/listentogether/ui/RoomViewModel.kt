@@ -11,13 +11,31 @@ import io.github.glugchik.listentogether.room.ControlMode
 import io.github.glugchik.listentogether.room.EncryptedHostTokenStore
 import io.github.glugchik.listentogether.room.RoomClient
 import io.github.glugchik.listentogether.room.Validation
-import io.github.glugchik.listentogether.sources.TestTrackSource
+import io.github.glugchik.listentogether.sources.MusicService
+import io.github.glugchik.listentogether.sources.MusicSource
+import io.github.glugchik.listentogether.sources.SearchResult
+import io.github.glugchik.listentogether.sources.TestTrack
+import io.github.glugchik.listentogether.sources.TrackUnavailableException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 class RoomViewModel(app: Application) : AndroidViewModel(app) {
     private val localClock: () -> Long = SystemClock::elapsedRealtime
+    private val http = OkHttpClient()
+
+    /** Адрес сервера и ник запоминаем между запусками (это не секреты). */
+    private val prefs = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+    val savedServer: String
+        get() = if (canEditServer) prefs.getString("server", null) ?: defaultServerUrl else defaultServerUrl
+    val savedNick: String get() = prefs.getString("nick", null) ?: ""
+
+    private fun remember(serverUrl: String, nick: String) {
+        prefs.edit().putString("server", serverUrl.trim()).putString("nick", nick.trim()).apply()
+    }
+    private val music = MusicSource(http)
 
     val client = RoomClient(
         hostTokens = EncryptedHostTokenStore(app),
@@ -31,7 +49,8 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         room = client.room,
         clock = client.clock,
         localClock = localClock,
-        source = TestTrackSource,
+        source = music,
+        http = http,
         onTrackEnded = { itemId -> client.next(itemId) },
     ).also { it.start() }
 
@@ -63,19 +82,78 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
 
     fun create(serverUrl: String, nick: String, password: String) {
         validate(nick, password)?.let { _message.value = it; return }
+        remember(serverUrl, nick)
         runCatching { client.create(serverUrl, nick, password.ifEmpty { null }) }
             .onFailure { _message.value = it.message }
     }
 
     fun join(serverUrl: String, code: String, nick: String, password: String) {
         validate(nick, password, code)?.let { _message.value = it; return }
+        remember(serverUrl, nick)
         runCatching { client.join(serverUrl, code, nick, password.ifEmpty { null }) }
             .onFailure { _message.value = it.message }
     }
 
     fun leave() = client.leave()
 
-    fun addTestTrack() = client.queueAdd(TestTrackSource.testTrack)
+    fun cancelConnect() = client.cancel()
+
+    fun addTestTrack() = client.queueAdd(TestTrack.input)
+
+    // ---------- Поиск ----------
+
+    data class SearchUi(
+        val service: MusicService = MusicService.YOUTUBE,
+        val query: String = "",
+        val loading: Boolean = false,
+        val results: List<SearchResult> = emptyList(),
+        val error: String? = null,
+        /** url результата, который сейчас добавляется */
+        val adding: String? = null,
+    )
+
+    private val _search = MutableStateFlow(SearchUi())
+    val search = _search.asStateFlow()
+    private var searchJob: Job? = null
+
+    fun setSearchService(service: MusicService) {
+        _search.value = _search.value.copy(service = service, results = emptyList(), error = null)
+        if (_search.value.query.isNotBlank()) runSearch()
+    }
+
+    fun setSearchQuery(q: String) {
+        _search.value = _search.value.copy(query = q.take(200))
+    }
+
+    fun runSearch() {
+        val s = _search.value
+        if (s.query.isBlank()) return
+        searchJob?.cancel()
+        _search.value = s.copy(loading = true, error = null)
+        searchJob = viewModelScope.launch {
+            val result = runCatching { music.search(s.service, s.query) }
+            result.exceptionOrNull()?.let { if (BuildConfig.DEBUG) android.util.Log.w("Search", "search failed", it) }
+            _search.value = _search.value.copy(
+                loading = false,
+                results = result.getOrDefault(emptyList()),
+                error = result.exceptionOrNull()?.let { (it as? TrackUnavailableException)?.userMessage ?: "Поиск не удался" }
+                    ?: if (result.getOrNull()?.isEmpty() == true) "Ничего не найдено" else null,
+            )
+        }
+    }
+
+    fun addResult(r: SearchResult) {
+        if (_search.value.adding != null) return
+        _search.value = _search.value.copy(adding = r.url)
+        viewModelScope.launch {
+            runCatching { music.toTrackInput(r) }
+                .onSuccess { client.queueAdd(it) }
+                .onFailure { _message.value = (it as? TrackUnavailableException)?.userMessage ?: "Не удалось добавить трек" }
+            _search.value = _search.value.copy(adding = null)
+        }
+    }
+
+    fun retryTrack() = player.retry()
 
     fun togglePlay() {
         val state = client.room.value ?: return
@@ -106,6 +184,7 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun errorText(code: String) = when (code) {
+        "connect_failed" -> "Не удалось подключиться к серверу. Проверьте адрес сервера и интернет"
         "room_not_found" -> "Комната не найдена. Проверьте код"
         "wrong_password" -> "Неверный пароль"
         "banned" -> "Вы заблокированы в этой комнате"

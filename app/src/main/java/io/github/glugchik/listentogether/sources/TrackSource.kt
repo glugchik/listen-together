@@ -1,30 +1,38 @@
 package io.github.glugchik.listentogether.sources
 
 import android.net.Uri
+import androidx.media3.common.MimeTypes
 import androidx.media3.datasource.RawResourceDataSource
 import io.github.glugchik.listentogether.R
 import io.github.glugchik.listentogether.room.TrackInput
 
+/** Что дать плееру: адрес потока и, если известно, его тип (например, HLS). */
+data class PlayableStream(val uri: Uri, val mimeType: String? = null)
+
 /** Превращает trackId (`yt:…` / `sc:…`) в то, что может проиграть плеер. */
-fun interface TrackSource {
-    suspend fun resolve(trackId: String): Uri
+interface TrackSource {
+    suspend fun resolve(trackId: String): PlayableStream
+
+    /** Забыть сохранённую ссылку (она могла устареть). */
+    fun invalidate(trackId: String) {}
 }
 
-/**
- * Шаг 2: вместо YouTube и SoundCloud всегда играет встроенный тестовый метроном.
- * На шаге 3 здесь появится NewPipeExtractor.
- */
-object TestTrackSource : TrackSource {
-    /** Обычный trackId в разрешённом формате, чтобы сервер его принял. */
-    const val TEST_TRACK_ID = "yt:TESTTRACK00"
+/** Ошибка получения трека, с понятным пользователю текстом. */
+class TrackUnavailableException(val userMessage: String, cause: Throwable? = null) : Exception(userMessage, cause)
 
-    val testTrack = TrackInput(
-        trackId = TEST_TRACK_ID,
+/**
+ * Встроенный тестовый метроном (для проверки синхронизации без интернета).
+ */
+object TestTrack {
+    /** Обычный trackId в разрешённом формате, чтобы сервер его принял. */
+    const val TRACK_ID = "yt:TESTTRACK00"
+
+    val input = TrackInput(
+        trackId = TRACK_ID,
         title = "Тестовый метроном",
         artist = "Listen Together",
         durationMs = 180_000,
     )
 
-    override suspend fun resolve(trackId: String): Uri =
-        RawResourceDataSource.buildRawResourceUri(R.raw.test_metronome)
+    val stream = PlayableStream(RawResourceDataSource.buildRawResourceUri(R.raw.test_metronome), MimeTypes.AUDIO_MP4)
 }

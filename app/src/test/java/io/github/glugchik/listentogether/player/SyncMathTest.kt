@@ -73,4 +73,30 @@ class SyncMathTest {
         f.reset()
         assertEquals(false, f.isReady)
     }
+
+    @Test
+    fun `упреждение перемотки учится на промахе и сходится`() {
+        val lead = SyncMath.SeekLead()
+        var latency = 360L // настоящая задержка перемотки на телефоне
+        repeat(6) {
+            lead.onSeekWhilePlaying()
+            val residual = lead.leadMs - latency // отстаём, если упреждение меньше задержки
+            lead.onSettledDrift(residual)
+        }
+        assertTrue("lead=${lead.leadMs}", kotlin.math.abs(lead.leadMs - latency) < 20)
+        // без перемотки результат не учитывается
+        val before = lead.leadMs
+        lead.onSettledDrift(-500)
+        assertEquals(before, lead.leadMs)
+        latency = 0
+    }
+
+    @Test
+    fun `упреждение ограничено`() {
+        val lead = SyncMath.SeekLead(maxLeadMs = 1000)
+        repeat(10) { lead.onSeekWhilePlaying(); lead.onSettledDrift(-5000) }
+        assertEquals(1000L, lead.leadMs)
+        lead.onSeekWhilePlaying(); lead.onSettledDrift(5000)
+        assertEquals(0L, lead.leadMs)
+    }
 }

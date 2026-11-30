@@ -65,6 +65,8 @@ class RoomClient(
     private var syncJob: Job? = null
     private var reconnectJob: Job? = null
     private var reconnectAttempt = 0
+    /** Были ли мы уже в комнате в этой сессии. Если нет — обрыв значит «не удалось подключиться». */
+    private var welcomed = false
 
     /** hostToken текущей комнаты, если мы её хост. */
     fun hostToken(): String? = _room.value?.code?.let(hostTokens::get)
@@ -83,6 +85,9 @@ class RoomClient(
         send(ClientMessage.Leave)
         closeAll()
     }
+
+    /** Отменить подключение, пока оно не завершилось. */
+    fun cancel() = closeAll()
 
     // ---------- Команды плеера ----------
 
@@ -115,6 +120,7 @@ class RoomClient(
         closeAll()
         session = s
         reconnectAttempt = 0
+        welcomed = false
         connect(Connection.CONNECTING)
     }
 
@@ -159,6 +165,16 @@ class RoomClient(
         }
     }
 
+    /** Связь оборвалась: если мы уже были в комнате — переподключаемся, иначе сообщаем об ошибке. */
+    private fun onDisconnected() {
+        if (welcomed) {
+            scheduleReconnect()
+        } else {
+            closeAll()
+            _events.tryEmit(Event.Error("connect_failed", null))
+        }
+    }
+
     private fun scheduleReconnect() {
         if (session == null || reconnectJob?.isActive == true) return
         syncJob?.cancel()
@@ -179,6 +195,7 @@ class RoomClient(
                 // запомнить код, чтобы после обрыва зайти в ту же комнату
                 session = s.copy(code = msg.state.code)
                 reconnectAttempt = 0
+                welcomed = true
                 _memberId.value = msg.memberId
                 _room.value = msg.state
                 _connection.value = Connection.CONNECTED
@@ -226,11 +243,11 @@ class RoomClient(
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            if (webSocket === socket) scheduleReconnect()
+            if (webSocket === socket) onDisconnected()
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            if (webSocket === socket) scheduleReconnect()
+            if (webSocket === socket) onDisconnected()
         }
     }
 

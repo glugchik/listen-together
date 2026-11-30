@@ -10,11 +10,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -34,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -44,6 +49,7 @@ import io.github.glugchik.listentogether.room.ControlMode
 import io.github.glugchik.listentogether.room.RoomClient
 import io.github.glugchik.listentogether.room.RoomState
 import io.github.glugchik.listentogether.room.Validation
+import io.github.glugchik.listentogether.sources.MusicService
 
 @Composable
 fun App(vm: RoomViewModel) {
@@ -79,8 +85,8 @@ fun App(vm: RoomViewModel) {
 
 @Composable
 private fun EntryScreen(vm: RoomViewModel, busy: Boolean) {
-    var server by rememberSaveable { mutableStateOf(RoomViewModel.defaultServerUrl) }
-    var nick by rememberSaveable { mutableStateOf("") }
+    var server by rememberSaveable { mutableStateOf(vm.savedServer) }
+    var nick by rememberSaveable { mutableStateOf(vm.savedNick) }
     var code by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
 
@@ -117,7 +123,13 @@ private fun EntryScreen(vm: RoomViewModel, busy: Boolean) {
     OutlinedButton(onClick = { vm.join(server, code, nick, password) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
         Text("Войти по коду")
     }
-    if (busy) Text("Подключение…")
+    if (busy) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            Text("Подключение…", Modifier.weight(1f))
+            TextButton(onClick = vm::cancelConnect) { Text("Отмена") }
+        }
+    }
 }
 
 @Composable
@@ -137,30 +149,53 @@ private fun RoomScreen(vm: RoomViewModel, room: RoomState, connection: RoomClien
         Text("Связь потеряна, переподключаемся…", color = MaterialTheme.colorScheme.error)
     }
 
+    val loadError by vm.player.loadError.collectAsStateWithLifecycle()
+    val loading by vm.player.loading.collectAsStateWithLifecycle()
+
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val track = room.current
             if (track == null) {
-                Text("Ничего не играет")
-                Button(onClick = vm::addTestTrack) { Text("Добавить тестовый трек") }
+                Text("Ничего не играет. Найдите песню ниже")
+                if (RoomViewModel.canEditServer) {
+                    OutlinedButton(onClick = vm::addTestTrack) { Text("Тестовый метроном") }
+                }
             } else {
                 // Названия и ники — только обычный текст: никаких ссылок и разметки.
                 Text(track.title, style = MaterialTheme.typography.titleMedium)
                 track.artist?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                val err = loadError
+                if (err != null && err.itemId == track.id) {
+                    Text(err.message, color = MaterialTheme.colorScheme.error)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = vm::retryTrack) { Text("Повторить") }
+                        OutlinedButton(onClick = vm::next) { Text("Следующий") }
+                    }
+                } else if (loading) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Text("Загружаем трек…")
+                    }
+                }
                 PositionSlider(stats.positionMs, track.durationMs, vm::seekTo)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { vm.seekBy(-10_000) }) { Text("−10 с") }
                     Button(onClick = vm::togglePlay) { Text(if (room.isPlaying) "Пауза" else "Играть") }
                     OutlinedButton(onClick = { vm.seekBy(10_000) }) { Text("+10 с") }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = vm::addTestTrack) { Text("+ в очередь") }
-                    OutlinedButton(onClick = vm::next) { Text("Следующий") }
-                }
-                if (room.queue.isNotEmpty()) Text("В очереди: ${room.queue.size}")
+                OutlinedButton(onClick = vm::next) { Text("Следующий трек") }
             }
         }
     }
+
+    if (room.queue.isNotEmpty()) {
+        Text("Очередь (${room.queue.size})", style = MaterialTheme.typography.titleSmall)
+        room.queue.forEachIndexed { i, item ->
+            Text("${i + 1}. ${item.title}" + (item.artist?.let { " — $it" } ?: ""), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+
+    SearchPanel(vm)
 
     Text("Участники (${room.members.size})", style = MaterialTheme.typography.titleSmall)
     room.members.forEach { m ->
@@ -179,6 +214,51 @@ private fun RoomScreen(vm: RoomViewModel, room: RoomState, connection: RoomClien
 
     Spacer(Modifier.height(8.dp))
     SyncDebug(stats)
+}
+
+@Composable
+private fun SearchPanel(vm: RoomViewModel) {
+    val search by vm.search.collectAsStateWithLifecycle()
+    Text("Найти музыку", style = MaterialTheme.typography.titleSmall)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        MusicService.entries.forEach { svc ->
+            FilterChip(
+                selected = search.service == svc,
+                onClick = { vm.setSearchService(svc) },
+                label = { Text(svc.title) },
+            )
+        }
+    }
+    OutlinedTextField(
+        value = search.query,
+        onValueChange = vm::setSearchQuery,
+        label = { Text("Название или исполнитель") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { vm.runSearch() }),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Button(onClick = vm::runSearch, enabled = !search.loading && search.query.isNotBlank()) {
+        Text(if (search.loading) "Ищем…" else "Искать")
+    }
+    search.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    search.results.forEach { r ->
+        Card(
+            onClick = { vm.addResult(r) },
+            enabled = search.adding == null,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(r.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2)
+                    val sub = listOfNotNull(r.artist, r.durationMs?.let(::formatTime)).joinToString(" · ")
+                    if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                }
+                if (search.adding == r.url) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                else Text("+", style = MaterialTheme.typography.titleLarge)
+            }
+        }
+    }
 }
 
 @Composable

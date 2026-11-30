@@ -6,12 +6,18 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.github.glugchik.listentogether.BuildConfig
 import io.github.glugchik.listentogether.room.ClockSync
 import io.github.glugchik.listentogether.room.RoomState
+import io.github.glugchik.listentogether.sources.NewPipeDownloader
 import io.github.glugchik.listentogether.sources.TrackSource
+import io.github.glugchik.listentogether.sources.TrackUnavailableException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -20,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 import kotlin.math.abs
 
 /**
@@ -35,8 +42,12 @@ class SyncPlayer(
     private val clock: ClockSync,
     private val localClock: () -> Long,
     private val source: TrackSource,
+    http: OkHttpClient,
     private val onTrackEnded: (itemId: String) -> Unit,
 ) {
+    /** Трек не загрузился у этого участника. */
+    data class LoadError(val itemId: String, val message: String)
+
     data class Stats(
         val driftMs: Long? = null,
         val speed: Float = 1f,
@@ -47,6 +58,15 @@ class SyncPlayer(
     )
 
     private val player: ExoPlayer = ExoPlayer.Builder(context)
+        .setMediaSourceFactory(
+            DefaultMediaSourceFactory(
+                // Встроенные файлы (метроном) и интернет-потоки через OkHttp.
+                DefaultDataSource.Factory(
+                    context,
+                    OkHttpDataSource.Factory(http).setUserAgent(NewPipeDownloader.USER_AGENT),
+                ),
+            ),
+        )
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
             /* handleAudioFocus = */ true,
@@ -56,6 +76,30 @@ class SyncPlayer(
     private val _stats = MutableStateFlow(Stats())
     val stats: StateFlow<Stats> = _stats.asStateFlow()
 
+    private val _loadError = MutableStateFlow<LoadError?>(null)
+    val loadError: StateFlow<LoadError?> = _loadError.asStateFlow()
+
+    /** Загружается ли сейчас трек (для индикатора). */
+    private val _loading = MutableStateFlow(false)
+    val loading: StateFlow<Boolean> = _loading.asStateFlow()
+
+    init {
+        player.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                val itemId = loadedItemId ?: return
+                _loadError.value = LoadError(itemId, "Не удалось воспроизвести трек")
+            }
+        })
+    }
+
+    /** Повторить загрузку текущего трека (например, после ошибки сети). */
+    fun retry() {
+        val itemId = _loadError.value?.itemId ?: return
+        _loadError.value = null
+        room.value?.current?.trackId?.let(source::invalidate)
+        if (loadedItemId == itemId) loadedItemId = null
+    }
+
     private var loopJob: Job? = null
     private var loadedItemId: String? = null
     private var loadingItemId: String? = null
@@ -63,6 +107,8 @@ class SyncPlayer(
     private var seeks = 0
     private var endedReportedFor: String? = null
     private val driftFilter = SyncMath.DriftFilter()
+    private val seekLead = SyncMath.SeekLead()
+    private var lastSeekAt = Long.MIN_VALUE / 2
 
     fun start() {
         if (loopJob != null) return
@@ -92,6 +138,8 @@ class SyncPlayer(
             return
         }
 
+        if (_loadError.value?.itemId == current.id) return
+        if (_loadError.value != null) _loadError.value = null // трек сменился — старая ошибка неактуальна
         if (loadedItemId != current.id) {
             if (loadingItemId != current.id) load(current.id, current.trackId)
             return
@@ -108,7 +156,7 @@ class SyncPlayer(
         val expected = SyncMath.expectedPosition(state, clock.serverNow(now))
 
         if (state.isPlaying && !player.playWhenReady) {
-            seekTo(expected, now)
+            seekTo(expected, now, playing = true)
             player.playWhenReady = true
         } else if (!state.isPlaying && player.playWhenReady) {
             player.playWhenReady = false
@@ -137,30 +185,46 @@ class SyncPlayer(
 
         // Большой скачок (кто-то перемотал, сменил трек) — реагируем сразу.
         if (abs(drift) > SyncMath.JUMP_THRESHOLD_MS) {
-            seekTo(expected, now)
+            seekTo(expected, now, state.isPlaying)
             return
         }
         // Иначе — по сглаженному расхождению, чтобы не дёргаться из-за шума измерений.
         val smoothed = driftFilter.add(drift)
         if (!driftFilter.isReady) return
+        if (state.isPlaying) seekLead.onSettledDrift(smoothed)
         when (val c = SyncMath.correction(expected + smoothed, expected, state.isPlaying)) {
             SyncMath.Correction.None -> Unit
-            is SyncMath.Correction.Seek -> seekTo(c.positionMs, now)
+            is SyncMath.Correction.Seek ->
+                if (!state.isPlaying || now - lastSeekAt >= SyncMath.MIN_SEEK_INTERVAL_MS) {
+                    seekTo(expected, now, state.isPlaying)
+                } else {
+                    // Недавно уже перематывали — догоняем скоростью, без паузы в звуке.
+                    setSpeed(1f + if (smoothed < 0) SyncMath.MAX_SPEED_DELTA else -SyncMath.MAX_SPEED_DELTA)
+                }
             is SyncMath.Correction.Speed -> setSpeed(c.speed)
         }
         if (BuildConfig.DEBUG && state.isPlaying) {
-            Log.d(TAG, "drift=${drift}ms smoothed=${smoothed}ms speed=${player.playbackParameters.speed}")
+            Log.d(TAG, "drift=${drift}ms smoothed=${smoothed}ms lead=${seekLead.leadMs}ms speed=${player.playbackParameters.speed}")
         }
     }
 
     private fun load(itemId: String, trackId: String) {
         loadingItemId = itemId
+        _loading.value = true
+        player.stop()
         scope.launch {
-            val uri = runCatching { source.resolve(trackId) }.getOrNull()
+            val result = runCatching { source.resolve(trackId) }
             if (loadingItemId != itemId) return@launch
             loadingItemId = null
-            if (uri == null) return@launch
-            player.setMediaItem(MediaItem.fromUri(uri))
+            _loading.value = false
+            val stream = result.getOrElse { e ->
+                val msg = (e as? TrackUnavailableException)?.userMessage ?: "Не удалось получить трек"
+                if (BuildConfig.DEBUG) Log.w(TAG, "resolve failed", e)
+                _loadError.value = LoadError(itemId, msg)
+                return@launch
+            }
+            val item = MediaItem.Builder().setUri(stream.uri).apply { stream.mimeType?.let(::setMimeType) }.build()
+            player.setMediaItem(item)
             player.playWhenReady = false
             player.prepare()
             loadedItemId = itemId
@@ -170,8 +234,13 @@ class SyncPlayer(
         }
     }
 
-    private fun seekTo(positionMs: Long, now: Long) {
-        player.seekTo(positionMs)
+    /** Перемотка; во время игры — с упреждением на время самой перемотки. */
+    private fun seekTo(positionMs: Long, now: Long, playing: Boolean) {
+        val target = if (playing) positionMs + seekLead.leadMs else positionMs
+        val duration = room.value?.current?.durationMs
+        player.seekTo(if (duration != null) target.coerceAtMost(duration) else target)
+        if (playing) seekLead.onSeekWhilePlaying()
+        lastSeekAt = now
         setSpeed(1f)
         seeks++
         driftFilter.reset()

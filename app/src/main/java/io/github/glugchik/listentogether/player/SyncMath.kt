@@ -50,6 +50,33 @@ object SyncMath {
         fun reset() = window.clear()
     }
 
+    /** Не перематывать чаще: каждая перемотка — короткая пауза в звуке. */
+    const val MIN_SEEK_INTERVAL_MS = 5000L
+
+    /**
+     * Упреждение при перемотке. Перемотка интернет-потока занимает время (телефон докачивает кусок),
+     * и за это время общий такт уходит вперёд. Поэтому прыгаем чуть дальше нужного места.
+     * Сколько именно — узнаём по опыту: смотрим, насколько отстали после прошлой перемотки.
+     */
+    class SeekLead(private val maxLeadMs: Long = 2000) {
+        var leadMs: Long = 0
+            private set
+        private var awaitingResult = false
+
+        /** Перемотка во время игры: потом надо посмотреть, насколько промахнулись. */
+        fun onSeekWhilePlaying() {
+            awaitingResult = true
+        }
+
+        /** Первое надёжное расхождение после перемотки (минус — отстаём). */
+        fun onSettledDrift(driftMs: Long) {
+            if (!awaitingResult) return
+            awaitingResult = false
+            // Подстраиваем не на всё расхождение сразу, чтобы шум не раскачивал.
+            leadMs = (leadMs - driftMs * 8 / 10).coerceIn(0, maxLeadMs)
+        }
+    }
+
     sealed interface Correction {
         data object None : Correction
         data class Seek(val positionMs: Long) : Correction
