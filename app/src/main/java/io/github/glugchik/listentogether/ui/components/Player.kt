@@ -7,6 +7,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import io.github.glugchik.listentogether.R
+import io.github.glugchik.listentogether.player.LocalExtras
+import io.github.glugchik.listentogether.player.RepeatMode
 import io.github.glugchik.listentogether.player.SyncPlayer
 import io.github.glugchik.listentogether.room.QueueItem
 import io.github.glugchik.listentogether.sources.Artwork
@@ -152,7 +156,8 @@ fun MiniPlayer(
 /** Полноэкранный «Сейчас играет». */
 @Composable
 fun NowPlayingScreen(
-    roomCode: String,
+    /** null — слушаете одни. */
+    roomCode: String?,
     track: QueueItem,
     nextUp: QueueItem?,
     artworkUrl: String?,
@@ -162,6 +167,17 @@ fun NowPlayingScreen(
     loading: Boolean,
     error: String?,
     canControl: Boolean,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onOpenTogether: () -> Unit,
+    /** Открыть страницу исполнителя (null — неизвестен). */
+    onOpenArtist: (() -> Unit)?,
+    /** Одному: откуда играет, перемешивание, повтор. В комнате — null. */
+    extras: LocalExtras?,
+    onPrevious: () -> Unit,
+    onShuffle: () -> Unit,
+    onRepeat: () -> Unit,
     showDebug: Boolean,
     onCollapse: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -190,8 +206,17 @@ fun NowPlayingScreen(
                     Icon(painterResource(R.drawable.ic_expand_more), contentDescription = "Свернуть")
                 }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("СЕЙЧАС ИГРАЕТ", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-                    Text("Комната $roomCode", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        if (roomCode == null && extras?.contextName != null) "ИГРАЕТ ИЗ" else "СЕЙЧАС ИГРАЕТ",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Text(
+                        if (roomCode != null) "Комната $roomCode" else extras?.contextName ?: "Для себя",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 Spacer(Modifier.width(48.dp))
             }
@@ -211,15 +236,39 @@ fun NowPlayingScreen(
             )
             Spacer(Modifier.weight(0.6f))
 
-            Column(Modifier.fillMaxWidth()) {
-                Text(
-                    track.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    modifier = Modifier.basicMarquee(),
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        track.title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        modifier = Modifier.basicMarquee(),
+                    )
+                    track.artist?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = if (onOpenArtist != null) Modifier.clickable(onClick = onOpenArtist) else Modifier,
+                        )
+                    }
+                }
+            }
+
+            // Ряд «таблеток»: нравится, в плейлист, слушать вместе.
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionPill(
+                    icon = if (isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
+                    text = if (isFavorite) "В любимых" else "Нравится",
+                    active = isFavorite,
+                    onClick = onToggleFavorite,
                 )
-                track.artist?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = scheme.onSurfaceVariant, maxLines = 1) }
+                ActionPill(R.drawable.ic_playlist_add, "Плейлист", active = false, onClick = onAddToPlaylist)
+                ActionPill(R.drawable.ic_people, if (roomCode != null) roomCode else "Вместе", active = roomCode != null, onClick = onOpenTogether)
             }
 
             Spacer(Modifier.height(12.dp))
@@ -260,15 +309,24 @@ fun NowPlayingScreen(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = { onSeekBy(-10_000) }, enabled = canControl, modifier = Modifier.size(56.dp)) {
-                    Icon(painterResource(R.drawable.ic_rewind), contentDescription = "Назад на 10 секунд", modifier = Modifier.size(32.dp))
+                // Как у стримингов: перемешать · назад · играть · вперёд · повтор.
+                if (extras != null) {
+                    ToggleIcon(R.drawable.ic_shuffle, "Перемешать", active = extras.shuffle, onClick = onShuffle)
                 }
+                ControlButton(R.drawable.ic_skip_previous, "Назад", canControl, onClick = onPrevious)
                 PlayButton(isPlaying, enabled = canControl, onClick = onTogglePlay)
-                IconButton(onClick = { onSeekBy(10_000) }, enabled = canControl, modifier = Modifier.size(56.dp)) {
-                    Icon(painterResource(R.drawable.ic_forward), contentDescription = "Вперёд на 10 секунд", modifier = Modifier.size(32.dp))
-                }
-                IconButton(onClick = onNext, enabled = canControl, modifier = Modifier.size(56.dp)) {
-                    Icon(painterResource(R.drawable.ic_skip_next), contentDescription = "Следующий трек", modifier = Modifier.size(32.dp))
+                ControlButton(R.drawable.ic_skip_next, "Следующий трек", canControl, onClick = onNext)
+                if (extras != null) {
+                    ToggleIcon(
+                        if (extras.repeat == RepeatMode.ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat,
+                        when (extras.repeat) {
+                            RepeatMode.OFF -> "Повтор выключен"
+                            RepeatMode.ALL -> "Повтор списка"
+                            RepeatMode.ONE -> "Повтор песни"
+                        },
+                        active = extras.repeat != RepeatMode.OFF,
+                        onClick = onRepeat,
+                    )
                 }
             }
             if (!canControl) {
@@ -300,6 +358,48 @@ fun NowPlayingScreen(
     }
 }
 
+/** «Таблетка» действия под названием трека. */
+@Composable
+private fun ActionPill(icon: Int, text: String, active: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(18.dp))
+            Text("  $text", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        }
+    }
+}
+
+/** Переключатель (перемешать / повтор): включённый подсвечен цветом и точкой снизу. */
+@Composable
+private fun ToggleIcon(icon: Int, description: String, active: Boolean, onClick: () -> Unit) {
+    val color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        IconButton(onClick = onClick) { Icon(painterResource(icon), contentDescription = description, tint = color) }
+        Box(Modifier.size(4.dp).background(if (active) color else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(2.dp)))
+    }
+}
+
+/** Кнопка управления — скруглённый квадрат. */
+@Composable
+private fun ControlButton(icon: Int, description: String, enabled: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        modifier = Modifier.size(width = 60.dp, height = 56.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(painterResource(icon), contentDescription = description, modifier = Modifier.size(28.dp))
+        }
+    }
+}
+
 /** Большая кнопка «играть/пауза»: на паузе круглая, во время игры — скруглённый квадрат. */
 @Composable
 private fun PlayButton(isPlaying: Boolean, enabled: Boolean, onClick: () -> Unit) {
@@ -311,7 +411,7 @@ private fun PlayButton(isPlaying: Boolean, enabled: Boolean, onClick: () -> Unit
         shape = RoundedCornerShape(corner),
         color = MaterialTheme.colorScheme.primary,
         contentColor = MaterialTheme.colorScheme.onPrimary,
-        modifier = Modifier.size(80.dp),
+        modifier = Modifier.size(width = 88.dp, height = 68.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(

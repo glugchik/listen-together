@@ -38,9 +38,9 @@ class PlaybackService : MediaSessionService() {
             // Регистрируем сессию сразу: тогда Media3 сам покажет уведомление и включит фоновый режим.
             .also(::addSession)
 
-        // Вышли из комнаты — сервис больше не нужен.
+        // Вышли из комнаты и своя очередь пуста — сервис больше не нужен.
         scope.launch {
-            app.client.room.dropWhile { it == null }.first { it == null }
+            app.playbackActive.dropWhile { !it }.first { !it }
             stopSelf()
         }
     }
@@ -51,7 +51,7 @@ class PlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
-            session.client.leave()
+            if (session.inRoom) session.client.leave() else session.stopLocal()
             stopSelf()
         }
     }

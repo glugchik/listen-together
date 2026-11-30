@@ -7,6 +7,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.schabi.newpipe.extractor.Image
+import org.schabi.newpipe.extractor.channel.ChannelInfo
+import org.schabi.newpipe.extractor.channel.ChannelInfoItem
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
@@ -40,6 +44,24 @@ data class SearchResult(
     val thumbnailUrl: String? = null,
 )
 
+/** Исполнитель: канал YouTube Music или пользователь SoundCloud. */
+@kotlinx.serialization.Serializable
+data class ArtistRef(
+    val service: MusicService,
+    val url: String,
+    val name: String,
+    val avatarUrl: String? = null,
+)
+
+/** Страница исполнителя. */
+data class ArtistPage(
+    val ref: ArtistRef,
+    val avatarUrl: String?,
+    val bannerUrl: String?,
+    val subscribers: Long?,
+    val tracks: List<SearchResult>,
+)
+
 /**
  * Поиск и получение звука с YouTube Music и SoundCloud через NewPipeExtractor.
  * Всё выполняется на телефоне: сервер комнат музыку не видит и не передаёт.
@@ -62,6 +84,68 @@ class MusicSource(http: OkHttpClient) : TrackSource {
         MusicService.SOUNDCLOUD -> ServiceList.SoundCloud
     }
 
+    // ---------- Исполнители ----------
+
+    /** Найти исполнителей по имени (до [limit]). */
+    suspend fun searchArtists(service: MusicService, query: String, limit: Int = 5): List<ArtistRef> = withContext(Dispatchers.IO) {
+        val q = query.trim().take(200)
+        if (q.isEmpty()) return@withContext emptyList()
+        val filter = when (service) {
+            MusicService.YOUTUBE -> YoutubeSearchQueryHandlerFactory.MUSIC_ARTISTS
+            MusicService.SOUNDCLOUD -> SoundcloudSearchQueryHandlerFactory.USERS
+        }
+        val svc = service(service)
+        val info = wrapErrors { SearchInfo.getInfo(svc, svc.searchQHFactory.fromQuery(q, listOf(filter), "")) }
+        info.relatedItems.filterIsInstance<ChannelInfoItem>()
+            .filter { isArtistUrl(service, it.url) && it.name.isNotBlank() }
+            .take(limit)
+            .map { ArtistRef(service, it.url, cleanArtistName(it.name), pickImage(it.thumbnails, targetPx = 240)) }
+    }
+
+    /** Найти исполнителя по имени из трека (для «Перейти к исполнителю»). */
+    suspend fun findArtist(service: MusicService, name: String): ArtistRef? {
+        val main = mainArtist(name) ?: return null
+        val found = searchArtists(service, main)
+        return found.firstOrNull { norm(it.name) == norm(main) } ?: found.firstOrNull()
+    }
+
+    /** Страница исполнителя: фото, подписчики, популярные треки. */
+    suspend fun artistPage(ref: ArtistRef): ArtistPage = withContext(Dispatchers.IO) {
+        require(isArtistUrl(ref.service, ref.url)) { "bad artist url" }
+        val svc = service(ref.service)
+        val channel = runCatching { ChannelInfo.getInfo(svc, ref.url) }.getOrNull()
+        val tracks = when (ref.service) {
+            MusicService.SOUNDCLOUD -> {
+                val tab = channel?.tabs?.firstOrNull { ChannelTabs.TRACKS in it.contentFilters }
+                    ?: throw TrackUnavailableException("Не удалось открыть исполнителя")
+                wrapErrors { ChannelTabInfo.getInfo(svc, tab) }.relatedItems
+                    .filterIsInstance<StreamInfoItem>().take(50).map { toResult(MusicService.SOUNDCLOUD, it) }
+            }
+            MusicService.YOUTUBE -> {
+                // У YouTube Music популярные песни исполнителя надёжнее всего находятся поиском по его имени.
+                val all = search(MusicService.YOUTUBE, ref.name)
+                val own = all.filter { r -> r.artist?.let { norm(it).contains(norm(ref.name)) } == true }
+                if (own.size >= 3) own else all
+            }
+        }
+        ArtistPage(
+            ref = ref,
+            avatarUrl = channel?.avatars?.let { pickImage(it, targetPx = 480) } ?: ref.avatarUrl,
+            bannerUrl = channel?.banners?.let { pickImage(it, targetPx = 1080) },
+            subscribers = channel?.subscriberCount?.takeIf { it > 0 },
+            tracks = tracks,
+        )
+    }
+
+    private fun toResult(service: MusicService, it: StreamInfoItem) = SearchResult(
+        service = service,
+        url = it.url,
+        title = it.name,
+        artist = it.uploaderName?.takeIf(String::isNotBlank)?.let(::cleanArtistName),
+        durationMs = it.duration.takeIf { d -> d > 0 }?.times(1000),
+        thumbnailUrl = pickImage(it.thumbnails, targetPx = 240),
+    )
+
     suspend fun search(service: MusicService, query: String): List<SearchResult> = withContext(Dispatchers.IO) {
         val q = query.trim().take(200)
         if (q.isEmpty()) return@withContext emptyList()
@@ -71,16 +155,7 @@ class MusicSource(http: OkHttpClient) : TrackSource {
         }
         val svc = service(service)
         val info = wrapErrors { SearchInfo.getInfo(svc, svc.searchQHFactory.fromQuery(q, listOf(filter), "")) }
-        info.relatedItems.filterIsInstance<StreamInfoItem>().take(30).map {
-            SearchResult(
-                service = service,
-                url = it.url,
-                title = it.name,
-                artist = it.uploaderName?.takeIf(String::isNotBlank),
-                durationMs = it.duration.takeIf { d -> d > 0 }?.times(1000),
-                thumbnailUrl = pickImage(it.thumbnails, targetPx = 240),
-            )
-        }
+        info.relatedItems.filterIsInstance<StreamInfoItem>().take(30).map { toResult(service, it) }
     }
 
     /**
@@ -157,6 +232,7 @@ class MusicSource(http: OkHttpClient) : TrackSource {
         ) ?: throw TrackUnavailableException("У этого трека нет подходящего звука")
 
         pickImage(info.thumbnails, targetPx = 720)?.let { synchronized(artworkCache) { artworkCache[trackId] = it } }
+        rememberRelated(trackId, id.service, info)
         val s = streams[chosen.index]
         val stream = PlayableStream(
             uri = Uri.parse(s.content),
@@ -164,6 +240,33 @@ class MusicSource(http: OkHttpClient) : TrackSource {
         )
         synchronized(cache) { cache[trackId] = Cached(stream, System.currentTimeMillis()) }
         stream
+    }
+
+    // ---------- Похожие треки (для автопродолжения и подборок) ----------
+
+    private val relatedCache = object : LinkedHashMap<String, List<SearchResult>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SearchResult>>?) = size > 30
+    }
+
+    private fun rememberRelated(trackId: String, service: MusicService, info: StreamInfo) {
+        val list = info.relatedItems.filterIsInstance<StreamInfoItem>()
+            // только похожее на песни: от 1 до 10 минут (без многочасовых сборников и коротких роликов)
+            .filter { it.duration <= 0 || it.duration in 60..600 }
+            .filter { it.streamType != org.schabi.newpipe.extractor.stream.StreamType.LIVE_STREAM }
+            .take(25)
+            .map { toResult(service, it) }
+        synchronized(relatedCache) { relatedCache[trackId] = list }
+    }
+
+    /** Похожие треки: что сервис советует после этого трека. */
+    suspend fun related(trackId: String): List<SearchResult> = withContext(Dispatchers.IO) {
+        synchronized(relatedCache) { relatedCache[trackId] }?.let { return@withContext it }
+        val id = TrackId.parse(trackId) ?: return@withContext emptyList()
+        if (trackId == TestTrack.TRACK_ID) return@withContext emptyList()
+        val svc = service(id.service)
+        val info = wrapErrors { StreamInfo.getInfo(svc, wrapErrors { svc.streamLHFactory.getUrl(id.id) }) }
+        rememberRelated(trackId, id.service, info)
+        synchronized(relatedCache) { relatedCache[trackId] } ?: emptyList()
     }
 
     /** Адреса больших обложек, узнанные при получении потока (нужно для SoundCloud). */
@@ -208,5 +311,25 @@ class MusicSource(http: OkHttpClient) : TrackSource {
 
     private companion object {
         const val CACHE_MS = 60 * 60 * 1000L
+    }
+}
+
+/** Имя исполнителя: без « - Topic» у авто-каналов YouTube. */
+fun cleanArtistName(name: String): String = name.removeSuffix(" - Topic").trim().take(100)
+
+/** Первый исполнитель из строки вида «A, B & C» / «A feat. B». */
+fun mainArtist(name: String?): String? =
+    name?.split(Regex(",| & | feat\\.? | ft\\.? | x | и ", RegexOption.IGNORE_CASE))?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }?.let(::cleanArtistName)
+
+private fun norm(s: String) = cleanArtistName(s).lowercase(Locale.ROOT)
+
+/** Открываем страницы исполнителей только с YouTube и SoundCloud. */
+fun isArtistUrl(service: MusicService, url: String): Boolean {
+    val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+    if (uri.scheme != "https") return false
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+    return when (service) {
+        MusicService.YOUTUBE -> host in setOf("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com")
+        MusicService.SOUNDCLOUD -> host in setOf("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com")
     }
 }

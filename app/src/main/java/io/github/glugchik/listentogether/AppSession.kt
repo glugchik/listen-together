@@ -11,7 +11,18 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
+import io.github.glugchik.listentogether.library.Library
+import io.github.glugchik.listentogether.library.LibraryFile
+import io.github.glugchik.listentogether.library.SavedTrack
+import io.github.glugchik.listentogether.player.LocalPlayback
 import io.github.glugchik.listentogether.player.PlaybackService
+import io.github.glugchik.listentogether.player.RepeatMode
+import io.github.glugchik.listentogether.room.RoomState
+import io.github.glugchik.listentogether.room.TrackInput
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import io.github.glugchik.listentogether.player.SyncMath
 import io.github.glugchik.listentogether.player.SyncPlayer
 import io.github.glugchik.listentogether.room.EncryptedHostTokenStore
@@ -23,10 +34,13 @@ import io.github.glugchik.listentogether.ui.theme.toArtworkColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,15 +74,74 @@ class AppSession(private val app: Application) {
         localClock = localClock,
     )
 
+    /** Прослушивание «для себя» — без комнаты и сервера. */
+    val local = LocalPlayback(localClock)
+
+    /** Любимые, история, плейлисты — хранятся только на этом телефоне. */
+    private val libraryFile = LibraryFile(app.filesDir, scope)
+    val library = Library(libraryFile.load(), libraryFile::save)
+
+    /** Обложка трека: YouTube — по id, SoundCloud — из недавней загрузки или из библиотеки. */
+    fun artworkFor(trackId: String): String? = music.artworkUrl(trackId) ?: library.artworkFor(trackId)
+
+    /** Автопродолжение: когда своя очередь кончилась, включать похожие треки (как в стримингах). */
+    private val _autoplay = MutableStateFlow(prefs.getBoolean("autoplay", true))
+    val autoplay = _autoplay.asStateFlow()
+
+    fun setAutoplay(on: Boolean) {
+        _autoplay.value = on
+        prefs.edit().putBoolean("autoplay", on).apply()
+        if (on) maybeAutoplay()
+    }
+
+    /** Для какой песни уже искали похожие (чтобы не искать дважды). */
+    private var autoplayFor: String? = null
+
+    private fun maybeAutoplay() {
+        if (inRoom || !_autoplay.value || !local.needsMore || local.extras.value.repeat != RepeatMode.OFF) return
+        val cur = local.state.value?.current ?: return
+        if (autoplayFor == cur.id) return
+        autoplayFor = cur.id
+        scope.launch {
+            val recent = library.data.value.history.take(30).map { it.trackId }.toSet() + cur.trackId
+            val related = runCatching { music.related(cur.trackId) }.getOrDefault(emptyList())
+            // У SoundCloud для каждого трека нужен отдельный запрос — делаем их параллельно.
+            val tracks = related.take(AUTOPLAY_COUNT + 6)
+                .map { r -> async { runCatching { music.toTrackInput(r) }.getOrNull() } }
+                .awaitAll()
+                .filterNotNull()
+                .filter { it.trackId !in recent }
+                .distinctBy { it.trackId }
+                .take(AUTOPLAY_COUNT)
+            // пока искали, могли включить другую песню или добавить что-то в очередь
+            if (local.state.value?.current?.id == cur.id) local.continueWith("Похожие на: ${cur.title.take(40)}", tracks)
+        }
+    }
+
+    /** Мы сейчас в комнате? */
+    val inRoom: Boolean get() = client.room.value != null
+
+    /** Что сейчас играет: комната, если вы в ней, иначе своя очередь. */
+    val active: StateFlow<RoomState?> =
+        combine(client.room, local.state) { room, mine -> room ?: mine }.stateIn(scope, SharingStarted.Eagerly, null)
+
     val player = SyncPlayer(
         context = app,
         scope = scope,
-        room = client.room,
+        room = active,
         clock = client.clock,
         localClock = localClock,
+        sharedNow = {
+            if (client.room.value != null) {
+                client.clock.best?.let { client.clock.serverNow(localClock()) }
+            } else {
+                localClock()
+            }
+        },
+        strictSync = { client.room.value != null },
         source = music,
         http = http,
-        onTrackEnded = { itemId -> client.next(itemId) },
+        onTrackEnded = { itemId -> if (inRoom) client.next(itemId) else local.next(itemId, auto = true) },
     ).also { it.start() }
 
     val imageLoader = ImageLoader(app)
@@ -81,21 +154,39 @@ class AppSession(private val app: Application) {
     /** Цвета из обложки для темы приложения. */
     val artworkColors = _artworkColors.asStateFlow()
 
+    /** Нужен ли фоновый сервис: вы в комнате или в своей очереди есть трек. */
+    val playbackActive: Flow<Boolean> =
+        combine(client.room, local.state) { room, mine -> room != null || mine?.current != null }
+
     init {
         // Запоминаем код комнаты, чтобы быстро вернуться.
         scope.launch {
             client.room.collect { r -> r?.code?.let { prefs.edit().putString("code", it).apply() } }
         }
-        // Вошли в комнату — запускаем фоновый сервис (он сам остановится, когда выйдем).
+        // Вошли в комнату — своя очередь больше не нужна (в F5 будем переносить её в комнату).
         scope.launch {
-            client.room.map { it != null }.distinctUntilChanged().collect { inRoom ->
-                if (inRoom) runCatching { app.startService(Intent(app, PlaybackService::class.java)) }
+            client.room.map { it != null }.distinctUntilChanged().collect { joined -> if (joined) local.clear() }
+        }
+        // Есть что играть — запускаем фоновый сервис (он сам остановится, когда станет нечего).
+        scope.launch {
+            playbackActive.distinctUntilChanged().collect { on ->
+                if (on) runCatching { app.startService(Intent(app, PlaybackService::class.java)) }
+            }
+        }
+        // Своя очередь кончилась на текущей песне — подбираем похожие.
+        scope.launch { local.state.collect { maybeAutoplay() } }
+        // Каждый новый трек (и в комнате, и одному) попадает в историю.
+        scope.launch {
+            active.map { it?.current }.distinctUntilChangedBy { it?.id }.collect { item ->
+                if (item != null) library.addToHistory(SavedTrack.from(item))
             }
         }
         scope.launch {
-            combine(client.room, player.loading) { room, _ -> room?.current?.trackId?.let(music::artworkUrl) }
+            combine(active, player.loading) { room, _ -> room?.current?.trackId?.let { it to artworkFor(it) } }
                 .distinctUntilChanged()
-                .collect { url ->
+                .collect { pair ->
+                    val url = pair?.second
+                    if (pair != null && url != null) library.rememberArtwork(pair.first, url)
                     _artworkUrl.value = url
                     if (url == null) {
                         if (client.room.value?.current == null) _artworkColors.value = null
@@ -107,23 +198,97 @@ class AppSession(private val app: Application) {
     }
 
     // ---------- Управление плеером (общее для экрана и уведомления) ----------
+    // В комнате команды уходят на сервер (и выполняются у всех), одному — сразу в свою очередь.
 
     private fun currentPosition(): Long? {
-        val state = client.room.value ?: return null
-        return SyncMath.expectedPosition(state, client.clock.serverNow(localClock()))
+        val state = active.value ?: return null
+        return if (inRoom) {
+            SyncMath.expectedPosition(state, client.clock.serverNow(localClock()))
+        } else {
+            player.exoPlayer.currentPosition // одному главный — сам плеер
+        }
     }
 
-    fun play() { currentPosition()?.let(client::play) }
-    fun pause() { currentPosition()?.let(client::pause) }
+    fun play() { currentPosition()?.let { if (inRoom) client.play(it) else local.play(it) } }
+    fun pause() { currentPosition()?.let { if (inRoom) client.pause(it) else local.pause(it) } }
 
     fun togglePlay() {
-        val state = client.room.value ?: return
+        val state = active.value ?: return
         if (state.isPlaying) pause() else play()
     }
 
-    fun seekBy(deltaMs: Long) { currentPosition()?.let { client.seek(it + deltaMs) } }
-    fun seekTo(positionMs: Long) = client.seek(positionMs)
-    fun next() = client.next(client.room.value?.current?.id)
+    fun seekBy(deltaMs: Long) { currentPosition()?.let { seekTo(it + deltaMs) } }
+    fun seekTo(positionMs: Long) = if (inRoom) client.seek(positionMs) else local.seek(positionMs.coerceAtLeast(0))
+    fun next() {
+        val id = active.value?.current?.id
+        if (inRoom) client.next(id) else local.next(id)
+    }
+
+    /** «Назад»: одному — в начало песни или предыдущая; в комнате — в начало песни (у всех). */
+    fun previous() {
+        if (inRoom) client.seek(0) else local.previous(player.exoPlayer.currentPosition)
+    }
+
+    fun toggleShuffle() = local.toggleShuffle()
+    fun cycleRepeat() = local.cycleRepeat()
+
+    // ---------- Очередь ----------
+
+    fun queueAdd(track: TrackInput) = if (inRoom) client.queueAdd(track) else local.add(track)
+    fun queueRemove(itemId: String) = if (inRoom) client.queueRemove(itemId) else local.remove(itemId)
+    fun queueMove(itemId: String, toIndex: Int) = if (inRoom) client.queueMove(itemId, toIndex) else local.move(itemId, toIndex)
+
+    /** Сыграть трек из очереди прямо сейчас. */
+    fun playNow(itemId: String) {
+        if (inRoom) {
+            client.queueMove(itemId, 0)
+            client.next(client.room.value?.current?.id)
+        } else {
+            local.playNow(itemId)
+        }
+    }
+
+    /** Включить одну песню сейчас: одному — сразу, в комнате — в общую очередь. */
+    fun playTrack(track: TrackInput) = if (inRoom) client.queueAdd(track) else local.playTrackNow(track)
+
+    /** «Играть следующим»: одному — сразу после текущей; в комнате — в конец общей очереди. */
+    fun playNext(track: TrackInput) = if (inRoom) client.queueAdd(track) else local.playNext(track)
+
+    /**
+     * Нажали песню в списке. Одному — она играет сразу, дальше идут следующие песни списка.
+     * В комнате — песня добавляется в общую очередь (как в совместных сессиях стримингов).
+     */
+    fun playFrom(tracks: List<TrackInput>, index: Int, name: String?) {
+        if (tracks.isEmpty()) return
+        if (inRoom) client.queueAdd(tracks[index.coerceIn(0, tracks.lastIndex)]) else local.playFrom(tracks, index, name)
+    }
+
+    /**
+     * «Слушать» весь список. Одному — с первой песни.
+     * В комнате добавляем только первые [ROOM_BATCH], чтобы не упереться в ограничение сервера на частоту команд.
+     * @return сколько треков добавлено
+     */
+    fun playAll(tracks: List<TrackInput>, name: String?): Int {
+        if (tracks.isEmpty()) return 0
+        return if (inRoom) {
+            val batch = tracks.take(ROOM_BATCH)
+            batch.forEach(client::queueAdd)
+            batch.size
+        } else {
+            local.playFrom(tracks, 0, name)
+            tracks.size
+        }
+    }
+
+    /** Закрыть свой плеер (одному): остановить и очистить очередь. */
+    fun stopLocal() = local.clear()
+
+    companion object {
+        /** Сколько треков разом можно добавить в комнату (сервер разрешает до 20 команд подряд). */
+        const val ROOM_BATCH = 15
+        /** Сколько похожих треков ставить при автопродолжении. */
+        const val AUTOPLAY_COUNT = 10
+    }
 
     // ---------- Цвета обложки ----------
 

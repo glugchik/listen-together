@@ -5,10 +5,15 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.glugchik.listentogether.BuildConfig
 import io.github.glugchik.listentogether.session
+import io.github.glugchik.listentogether.library.SavedTrack
 import io.github.glugchik.listentogether.room.ControlMode
 import io.github.glugchik.listentogether.room.RoomClient
 import io.github.glugchik.listentogether.room.Validation
+import io.github.glugchik.listentogether.sources.ArtistPage
+import io.github.glugchik.listentogether.sources.ArtistRef
 import io.github.glugchik.listentogether.sources.MusicService
+import io.github.glugchik.listentogether.sources.TrackId
+import io.github.glugchik.listentogether.sources.mainArtist
 import io.github.glugchik.listentogether.sources.MusicSource
 import io.github.glugchik.listentogether.sources.SearchResult
 import io.github.glugchik.listentogether.sources.ShareLinks
@@ -16,8 +21,13 @@ import io.github.glugchik.listentogether.sources.SharedLink
 import io.github.glugchik.listentogether.sources.TestTrack
 import io.github.glugchik.listentogether.sources.TrackUnavailableException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class RoomViewModel(app: Application) : AndroidViewModel(app) {
@@ -30,6 +40,8 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     val imageLoader = session.imageLoader
     val artworkUrl = session.artworkUrl
     val artworkColors = session.artworkColors
+    /** Что играет сейчас: комната или своя очередь. */
+    val active = session.active
 
     /** Адрес сервера и ник запоминаем между запусками (это не секреты). */
     val savedServer: String
@@ -46,12 +58,78 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     private val _message = MutableStateFlow<String?>(null)
     val message = _message.asStateFlow()
 
-    fun artworkFor(trackId: String): String? = music.artworkUrl(trackId)
+    fun artworkFor(trackId: String): String? = session.artworkFor(trackId)
+
+    // ---------- Библиотека ----------
+
+    val library = session.library.data
+
+    /** Сердечко: добавить в любимые / убрать. */
+    fun toggleFavorite(track: SavedTrack) {
+        val now = session.library.toggleFavorite(track.copy(artworkUrl = track.artworkUrl ?: artworkFor(track.trackId)))
+        if (now) toast("Добавлено в любимые")
+    }
+
+    fun removeFavorite(trackId: String) = session.library.removeFavorite(trackId)
+    fun removeFromHistory(trackId: String) = session.library.removeFromHistory(trackId)
+    fun clearHistory() = session.library.clearHistory()
+
+    fun createPlaylist(name: String, first: SavedTrack?): Boolean {
+        val id = session.library.createPlaylist(name, first)
+        if (id == null) _message.value = "Не удалось создать плейлист: пустое имя или слишком много плейлистов"
+        else if (first != null) toast("Добавлено в «${name.trim()}»")
+        return id != null
+    }
+
+    fun addToPlaylist(playlistId: String, track: SavedTrack) {
+        val name = library.value.playlists.firstOrNull { it.id == playlistId }?.name ?: return
+        if (session.library.addToPlaylist(playlistId, track)) toast("Добавлено в «$name»") else toast("Уже есть в «$name»")
+    }
+
+    fun removeFromPlaylist(playlistId: String, trackId: String) = session.library.removeFromPlaylist(playlistId, trackId)
+    fun moveInPlaylist(playlistId: String, trackId: String, toIndex: Int) = session.library.moveInPlaylist(playlistId, trackId, toIndex)
+    fun renamePlaylist(playlistId: String, name: String) = session.library.renamePlaylist(playlistId, name)
+    fun deletePlaylist(playlistId: String) = session.library.deletePlaylist(playlistId)
+
+    /** Откуда играет музыка, перемешивание и повтор (когда слушаете одни). */
+    val extras = session.local.extras
+
+    /** Нажали песню в списке: играет она, дальше — следующие песни этого списка. */
+    fun playFromList(tracks: List<SavedTrack>, index: Int, name: String?) {
+        val wasPlaying = active.value?.current != null
+        session.playFrom(tracks.map { it.toInput() }, index, name)
+        if (session.inRoom && wasPlaying) toast("Добавлено в очередь комнаты")
+    }
+
+    /** «Играть следующим». */
+    fun playNextSaved(track: SavedTrack) {
+        session.playNext(track.toInput())
+        toast(if (session.inRoom) "Добавлено в очередь комнаты" else "Будет следующей")
+    }
+
+    /** В очередь (после текущих). */
+    fun enqueueSaved(track: SavedTrack) {
+        session.queueAdd(track.toInput())
+        toast("Добавлено в очередь")
+    }
+
+    /** Включить весь список (плейлист, любимые). */
+    fun playList(tracks: List<SavedTrack>, name: String?) {
+        val added = session.playAll(tracks.map { it.toInput() }, name)
+        if (session.inRoom && added < tracks.size) toast("В комнату добавлены первые $added треков")
+    }
+
+    // Короткие подсказки внизу экрана (не мешают, как окно с OK).
+    private val _toast = MutableStateFlow<String?>(null)
+    val toastText = _toast.asStateFlow()
+    private var toastJob: Job? = null
+    private fun toast(text: String) {
+        _toast.value = text
+        toastJob?.cancel()
+        toastJob = viewModelScope.launch { kotlinx.coroutines.delay(2000); _toast.value = null }
+    }
 
     // ---------- «Поделиться → Listen Together» ----------
-
-    /** Ссылка, присланная до входа в комнату: добавим её сразу после входа. */
-    private var pendingShare: SharedLink? = null
 
     fun handleShare(text: String?) {
         val link = ShareLinks.parse(text)
@@ -59,31 +137,25 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
             _message.value = "Это не ссылка на трек YouTube, YouTube Music или SoundCloud"
             return
         }
-        if (client.room.value == null) {
-            pendingShare = link
-            _message.value = "Войдите в комнату — трек добавится в очередь автоматически"
-        } else {
-            addShared(link)
-        }
+        // В комнате — в очередь комнаты, иначе — в свою очередь.
+        addShared(link)
     }
 
     private fun addShared(link: SharedLink) {
         viewModelScope.launch {
             runCatching { music.toTrackInput(link) }
                 .onSuccess {
-                    client.queueAdd(it)
-                    _message.value = "Добавлено в очередь: ${it.title}"
+                    // Одному — сразу играет (как в стримингах); в комнате — в общую очередь.
+                    val wasEmpty = active.value?.current == null
+                    session.playTrack(it)
+                    toast(if (session.inRoom && !wasEmpty) "Добавлено в очередь комнаты: ${it.title}" else "Сейчас играет: ${it.title}")
                 }
                 .onFailure { _message.value = (it as? TrackUnavailableException)?.userMessage ?: "Не удалось добавить трек" }
         }
     }
 
     init {
-        viewModelScope.launch {
-            client.room.collect { r ->
-                if (r != null) pendingShare?.let { pendingShare = null; addShared(it) }
-            }
-        }
+        watchRecs()
         viewModelScope.launch {
             client.events.collect { e ->
                 _message.value = when (e) {
@@ -124,7 +196,7 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelConnect() = client.cancel()
 
-    fun addTestTrack() = client.queueAdd(TestTrack.input)
+    fun addTestTrack() = session.queueAdd(TestTrack.input)
 
     // ---------- Поиск ----------
 
@@ -136,6 +208,8 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         val error: String? = null,
         /** url результата, который сейчас добавляется */
         val adding: String? = null,
+        /** Исполнители по этому запросу (показываются над песнями). */
+        val artists: List<ArtistRef> = emptyList(),
     )
 
     private val _search = MutableStateFlow(SearchUi())
@@ -151,12 +225,20 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         _search.value = _search.value.copy(query = q.take(200))
     }
 
+    /** Подборка с главной: подставить запрос и сразу искать. */
+    fun quickSearch(query: String) {
+        _search.value = _search.value.copy(query = query.take(200))
+        runSearch()
+    }
+
     fun runSearch() {
         val s = _search.value
         if (s.query.isBlank()) return
         searchJob?.cancel()
         _search.value = s.copy(loading = true, error = null)
         searchJob = viewModelScope.launch {
+            // Исполнителей ищем параллельно с песнями; если не нашлись — просто не показываем.
+            val artistsJob = async { runCatching { music.searchArtists(s.service, s.query, limit = 6) }.getOrDefault(emptyList()) }
             val result = runCatching { music.search(s.service, s.query) }
             result.exceptionOrNull()?.let { if (BuildConfig.DEBUG) android.util.Log.w("Search", "search failed", it) }
             _search.value = _search.value.copy(
@@ -164,35 +246,161 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
                 results = result.getOrDefault(emptyList()),
                 error = result.exceptionOrNull()?.let { (it as? TrackUnavailableException)?.userMessage ?: "Поиск не удался" }
                     ?: if (result.getOrNull()?.isEmpty() == true) "Ничего не найдено" else null,
+                artists = artistsJob.await(),
             )
         }
     }
 
-    fun addResult(r: SearchResult) {
-        if (_search.value.adding != null) return
-        _search.value = _search.value.copy(adding = r.url)
+    /**
+     * Нажали результат поиска: песня играет сразу, а дальше идут следующие результаты
+     * (их id узнаём в фоне — для SoundCloud это отдельный запрос на каждый трек).
+     */
+    fun playResult(r: SearchResult) {
+        val s = _search.value
+        playFromResults(s.results, r, "Поиск: ${s.query.trim().take(40)}")
+    }
+
+    /** Нажали трек в списке результатов (поиск, страница исполнителя): он играет, дальше — следующие. */
+    fun playFromResults(results: List<SearchResult>, r: SearchResult, contextName: String) {
+        val s = _search.value
+        if (s.adding != null) return
+        _search.value = s.copy(adding = r.url)
+        viewModelScope.launch {
+            val first = runCatching { music.toTrackInput(r) }
+                .onFailure { _message.value = (it as? TrackUnavailableException)?.userMessage ?: "Не удалось включить трек" }
+                .getOrNull()
+            _search.value = _search.value.copy(adding = null)
+            if (first == null) return@launch
+            val wasPlaying = active.value?.current != null
+            session.playFrom(listOf(first), 0, contextName)
+            if (session.inRoom) {
+                if (wasPlaying) toast("Добавлено в очередь комнаты")
+                return@launch
+            }
+            // Остальные результаты после нажатого — продолжение «списка».
+            val ctx = session.local.contextId
+            val rest = results.dropWhile { it.url != r.url }.drop(1).take(MAX_SEARCH_CONTEXT)
+            val tail = rest.mapNotNull { runCatching { music.toTrackInput(it) }.getOrNull() }
+            session.local.appendToContext(ctx, tail)
+        }
+    }
+
+    /** «В очередь» / «Играть следующим» из поиска. */
+    fun enqueueResult(r: SearchResult, next: Boolean) {
         viewModelScope.launch {
             runCatching { music.toTrackInput(r) }
-                .onSuccess { client.queueAdd(it) }
+                .onSuccess {
+                    if (next) session.playNext(it) else session.queueAdd(it)
+                    toast(if (next && !session.inRoom) "Будет следующей" else "Добавлено в очередь")
+                }
                 .onFailure { _message.value = (it as? TrackUnavailableException)?.userMessage ?: "Не удалось добавить трек" }
-            _search.value = _search.value.copy(adding = null)
         }
     }
 
     fun retryTrack() = player.retry()
 
+    // ---------- Автопродолжение и подборка «Похоже на …» ----------
+
+    val autoplay = session.autoplay
+    fun setAutoplay(on: Boolean) = session.setAutoplay(on)
+
+    /** Подборка на главной: похожие на последнюю прослушанную песню. */
+    data class Recs(val basedOn: String, val tracks: List<SearchResult>)
+
+    private val _recs = MutableStateFlow<Recs?>(null)
+    val recs = _recs.asStateFlow()
+
+    private fun watchRecs() {
+        viewModelScope.launch {
+            session.library.data
+                .map { it.history.firstOrNull() }
+                .distinctUntilChangedBy { it?.trackId }
+                .collectLatest { last ->
+                    if (last == null) { _recs.value = null; return@collectLatest }
+                    val list = runCatching { music.related(last.trackId) }.getOrDefault(emptyList())
+                    _recs.value = if (list.isEmpty()) null else Recs(last.title, list.take(15))
+                }
+        }
+    }
+
+    // ---------- Исполнитель ----------
+
+    data class ArtistUi(
+        val ref: ArtistRef,
+        val loading: Boolean = true,
+        val page: ArtistPage? = null,
+        val error: String? = null,
+    )
+
+    private val _artist = MutableStateFlow<ArtistUi?>(null)
+    /** Открытая страница исполнителя (null — закрыта). */
+    val artist = _artist.asStateFlow()
+    private var artistJob: Job? = null
+
+    fun openArtist(ref: ArtistRef) {
+        artistJob?.cancel()
+        _artist.value = ArtistUi(ref)
+        artistJob = viewModelScope.launch {
+            val page = runCatching { music.artistPage(ref) }
+            // Пока грузилось, страницу могли закрыть («Назад») — тогда не открываем её снова.
+            ensureActive()
+            _artist.value = ArtistUi(
+                ref = ref,
+                loading = false,
+                page = page.getOrNull(),
+                error = page.exceptionOrNull()?.let { (it as? TrackUnavailableException)?.userMessage ?: "Не удалось открыть исполнителя" },
+            )
+        }
+    }
+
+    /** «Перейти к исполнителю» по треку: ищем исполнителя по имени на том же сервисе. */
+    fun openArtistOf(trackId: String, artistName: String?) {
+        val service = TrackId.parse(trackId)?.service ?: return
+        val name = mainArtist(artistName) ?: return
+        artistJob?.cancel()
+        _artist.value = ArtistUi(ArtistRef(service, url = "", name = name))
+        artistJob = viewModelScope.launch {
+            val ref = runCatching { music.findArtist(service, name) }.getOrNull()
+            ensureActive() // страницу закрыли, пока искали
+            if (ref == null) {
+                _artist.value = ArtistUi(ArtistRef(service, "", name), loading = false, error = "Исполнитель не найден")
+            } else {
+                openArtist(ref)
+            }
+        }
+    }
+
+    fun closeArtist() {
+        artistJob?.cancel()
+        _artist.value = null
+    }
+
+    fun toggleFollow(ref: ArtistRef) {
+        val now = session.library.toggleFollow(ref.copy(avatarUrl = _artist.value?.page?.avatarUrl ?: ref.avatarUrl))
+        toast(if (now) "Вы подписались на ${ref.name}" else "Вы отписались")
+    }
+
+    /** «Слушать» / «Перемешать» на странице исполнителя. */
+    fun playArtist(shuffle: Boolean) {
+        val page = _artist.value?.page ?: return
+        if (page.tracks.isEmpty()) return
+        if (!session.inRoom && session.local.extras.value.shuffle != shuffle) session.toggleShuffle()
+        // Перемешать — начинаем со случайной песни, остальные тоже вперемешку.
+        val list = if (shuffle) page.tracks.shuffled() else page.tracks
+        playFromResults(list, list.first(), page.ref.name)
+    }
+
     // ---------- Очередь ----------
 
-    fun removeFromQueue(itemId: String) = client.queueRemove(itemId)
+    fun removeFromQueue(itemId: String) = session.queueRemove(itemId)
 
-    fun moveInQueue(itemId: String, toIndex: Int) = client.queueMove(itemId, toIndex)
+    fun moveInQueue(itemId: String, toIndex: Int) = session.queueMove(itemId, toIndex)
 
-    /** Сыграть трек из очереди прямо сейчас: ставим его первым и переключаем. */
-    fun playNow(itemId: String) {
-        val room = client.room.value ?: return
-        client.queueMove(itemId, 0)
-        client.next(room.current?.id)
-    }
+    /** Сыграть трек из очереди прямо сейчас. */
+    fun playNow(itemId: String) = session.playNow(itemId)
+
+    /** Закрыть свой плеер (когда слушаете одни). */
+    fun stopLocal() = session.stopLocal()
 
     // ---------- Участники (только хост) ----------
 
@@ -204,6 +412,9 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     fun seekBy(deltaMs: Long) = session.seekBy(deltaMs)
     fun seekTo(positionMs: Long) = session.seekTo(positionMs)
     fun next() = session.next()
+    fun previous() = session.previous()
+    fun toggleShuffle() = session.toggleShuffle()
+    fun cycleRepeat() = session.cycleRepeat()
 
     fun toggleControlMode() {
         val mode = client.room.value?.controlMode ?: return
@@ -227,5 +438,7 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         val defaultServerUrl: String = BuildConfig.DEFAULT_SERVER_URL
         val canEditServer: Boolean = BuildConfig.DEBUG
+        /** Сколько следующих результатов поиска ставить в продолжение. */
+        const val MAX_SEARCH_CONTEXT = 20
     }
 }

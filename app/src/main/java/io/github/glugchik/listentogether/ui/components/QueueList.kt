@@ -5,6 +5,8 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -52,7 +54,7 @@ private val ROW_HEIGHT = 72.dp
 @Composable
 fun QueueList(
     queue: List<QueueItem>,
-    addedByName: (QueueItem) -> String,
+    addedByName: (QueueItem) -> String?,
     artworkFor: (QueueItem) -> String?,
     loader: ImageLoader,
     canEdit: Boolean,
@@ -127,7 +129,7 @@ fun QueueList(
 private fun QueueRow(
     position: Int,
     item: QueueItem,
-    addedBy: String,
+    addedBy: String?,
     artworkUrl: String?,
     loader: ImageLoader,
     lifted: Boolean,
@@ -145,7 +147,11 @@ private fun QueueRow(
             .height(ROW_HEIGHT)
             .shadow(elevation, RoundedCornerShape(16.dp)),
     ) {
-        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Нажатие — сыграть сейчас (как в стримингах); удержание — перетащить.
+        Row(
+            Modifier.fillMaxSize().clickable(enabled = canEdit, onClick = onPlayNow).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 "$position",
                 style = MaterialTheme.typography.labelLarge,
@@ -160,7 +166,7 @@ private fun QueueRow(
             ) {
                 Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    listOfNotNull(item.artist, "добавил(а) $addedBy").joinToString(" · "),
+                    listOfNotNull(item.artist, addedBy?.let { "добавил(а) $it" }).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

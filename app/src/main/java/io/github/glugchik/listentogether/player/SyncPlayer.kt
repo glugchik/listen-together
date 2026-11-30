@@ -44,6 +44,10 @@ class SyncPlayer(
     private val room: StateFlow<RoomState?>,
     private val clock: ClockSync,
     private val localClock: () -> Long,
+    /** Текущее «общее» время: в комнате — часы сервера (null, пока не сверены), одному — часы телефона. */
+    private val sharedNow: () -> Long?,
+    /** true — мы в комнате и надо держать общий такт; false — слушаем одни, плеер сам себе главный. */
+    private val strictSync: () -> Boolean,
     private val source: TrackSource,
     http: OkHttpClient,
     private val onTrackEnded: (itemId: String) -> Unit,
@@ -114,6 +118,7 @@ class SyncPlayer(
     private var endedReportedFor: String? = null
     private val driftFilter = SyncMath.DriftFilter()
     private val seekLead = SyncMath.SeekLead()
+    private var lastLocalState: RoomState? = null
     private var lastSeekAt = Long.MIN_VALUE / 2
 
     fun start() {
@@ -151,18 +156,24 @@ class SyncPlayer(
             return
         }
 
-        val sample = clock.best
-        if (sample == null) {
+        val shared = sharedNow()
+        if (shared == null) {
             // Часы ещё не сверены — лучше молчать, чем играть невпопад.
             player.playWhenReady = false
             return
         }
+        val sample = clock.best
+        val strict = strictSync()
 
         val now = localClock()
-        val expected = SyncMath.expectedPosition(state, clock.serverNow(now))
+        val expected = SyncMath.expectedPosition(state, shared)
 
         if (state.isPlaying && !player.playWhenReady) {
-            seekTo(expected, now, playing = true, learn = false)
+            if (strict) {
+                seekTo(expected, now, playing = true, learn = false)
+            } else if (abs(player.currentPosition - expected) > LOCAL_SEEK_THRESHOLD_MS) {
+                seekTo(expected, now, playing = false)
+            }
             player.playWhenReady = true
         } else if (!state.isPlaying && player.playWhenReady) {
             player.playWhenReady = false
@@ -173,8 +184,8 @@ class SyncPlayer(
         _stats.value = Stats(
             driftMs = if (driftFilter.isReady) driftFilter.median() else drift,
             speed = player.playbackParameters.speed,
-            clockOffsetMs = sample.offsetMs,
-            rttMs = sample.rttMs,
+            clockOffsetMs = sample?.offsetMs,
+            rttMs = sample?.rttMs,
             seeks = seeks,
             positionMs = actual,
         )
@@ -186,6 +197,17 @@ class SyncPlayer(
             }
             return
         }
+        if (!strict) {
+            // Слушаем одни: никакой подстройки, звук «как есть». Перематываем, только если
+            // пришла новая команда (перемотка, смена трека), а плеер не там.
+            setSpeed(1f)
+            if (state !== lastLocalState) {
+                lastLocalState = state
+                if (abs(drift) > LOCAL_SEEK_THRESHOLD_MS) seekTo(expected, now, playing = false)
+            }
+            return
+        }
+
         // После перемотки плееру нужно время, чтобы снова начать играть ровно.
         if (player.playbackState != Player.STATE_READY || now < ignoreUntil) return
 
@@ -276,5 +298,6 @@ class SyncPlayer(
         const val TAG = "SyncPlayer"
         const val TICK_MS = 250L
         const val SETTLE_AFTER_SEEK_MS = 700L
+        const val LOCAL_SEEK_THRESHOLD_MS = 250L
     }
 }
