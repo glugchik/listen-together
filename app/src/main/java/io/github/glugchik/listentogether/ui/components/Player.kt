@@ -173,6 +173,8 @@ fun NowPlayingScreen(
     onOpenTogether: () -> Unit,
     /** Открыть страницу исполнителя (null — неизвестен). */
     onOpenArtist: (() -> Unit)?,
+    /** Какой звук играет («Opus · 160 кбит/с»), если уже известно. */
+    qualityLabel: String?,
     /** Одному: откуда играет, перемешивание, повтор. В комнате — null. */
     extras: LocalExtras?,
     onPrevious: () -> Unit,
@@ -296,9 +298,15 @@ fun NowPlayingScreen(
                     onDragFraction = { dragFraction = it },
                 )
                 val shownPos = dragFraction?.let { (it * duration).toLong() } ?: stats.positionMs
-                Row(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(formatTime(shownPos), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
                     Spacer(Modifier.weight(1f))
+                    if (qualityLabel != null) {
+                        Surface(shape = RoundedCornerShape(6.dp), color = scheme.surfaceContainerHigh) {
+                            Text(qualityLabel, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                        }
+                        Spacer(Modifier.weight(1f))
+                    }
                     Text(formatTime(duration), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
                 }
             }

@@ -28,15 +28,47 @@ class TrackIdTest {
 class StreamSelectorTest {
     private fun c(i: Int, f: Format, d: Delivery, br: Int, orig: Boolean = true) = Candidate(i, f, d, br, orig)
 
+    // Дорожки YouTube: 251/250/249 — Opus (webm), 140/139 — AAC (m4a).
+    private val youtube = listOf(
+        c(0, Format.M4A, Delivery.PROGRESSIVE, 129_000), // 140
+        c(1, Format.M4A, Delivery.PROGRESSIVE, 48_000), // 139
+        c(2, Format.OPUS, Delivery.PROGRESSIVE, 52_000), // 249
+        c(3, Format.OPUS, Delivery.PROGRESSIVE, 68_000), // 250
+        c(4, Format.OPUS, Delivery.PROGRESSIVE, 141_000), // 251
+    )
+
     @Test
-    fun `YouTube - выбирается m4a, а не webm, и не выше 160 кбит`() {
+    fun `YouTube - высокое качество - Opus 160, а не AAC 128`() {
+        assertEquals(4, StreamSelector.choose(youtube, StreamSelector.Quality.HIGH)!!.index)
+    }
+
+    @Test
+    fun `YouTube - экономия трафика - Opus около 70`() {
+        assertEquals(3, StreamSelector.choose(youtube, StreamSelector.Quality.SAVER)!!.index)
+    }
+
+    @Test
+    fun `слишком большой битрейт не берём, если есть из чего выбрать`() {
+        val list = listOf(c(0, Format.M4A, Delivery.PROGRESSIVE, 256_000), c(1, Format.M4A, Delivery.PROGRESSIVE, 128_000))
+        assertEquals(1, StreamSelector.choose(list)!!.index)
+    }
+
+    @Test
+    fun `SoundCloud - обычный MP3 лучше HLS (точнее перемотка)`() {
         val list = listOf(
-            c(0, Format.WEBMA, Delivery.PROGRESSIVE, 160_000),
-            c(1, Format.M4A, Delivery.PROGRESSIVE, 48_000),
-            c(2, Format.M4A, Delivery.PROGRESSIVE, 128_000),
-            c(3, Format.M4A, Delivery.PROGRESSIVE, 256_000),
+            c(0, Format.M4A, Delivery.HLS, 160_000),
+            c(1, Format.OPUS, Delivery.HLS, 64_000),
+            c(2, Format.MP3, Delivery.PROGRESSIVE, 128_000),
         )
         assertEquals(2, StreamSelector.choose(list)!!.index)
+        // только HLS — берём лучший по звучанию: AAC 160
+        assertEquals(0, StreamSelector.choose(list.take(2))!!.index)
+    }
+
+    @Test
+    fun `подпись формата`() {
+        assertEquals("Opus · 141 кбит/с", StreamSelector.label(youtube[4]))
+        assertEquals("MP3", StreamSelector.label(c(0, Format.MP3, Delivery.PROGRESSIVE, 0)))
     }
 
     @Test
@@ -56,14 +88,13 @@ class StreamSelectorTest {
 
     @Test
     fun `выбор одинаковый при любом порядке - важно для синхронизации`() {
-        val list = listOf(
-            c(0, Format.M4A, Delivery.PROGRESSIVE, 128_000),
-            c(1, Format.OPUS, Delivery.PROGRESSIVE, 160_000),
-            c(2, Format.M4A, Delivery.HLS, 128_000),
-        )
-        val a = StreamSelector.choose(list)!!
-        val b = StreamSelector.choose(list.reversed())!!
-        assertEquals(a, b)
+        for (q in StreamSelector.Quality.entries) {
+            val a = StreamSelector.choose(youtube, q)!!
+            val b = StreamSelector.choose(youtube.reversed(), q)!!
+            val c2 = StreamSelector.choose(youtube.shuffled(kotlin.random.Random(7)), q)!!
+            assertEquals(a, b)
+            assertEquals(a, c2)
+        }
     }
 
     @Test

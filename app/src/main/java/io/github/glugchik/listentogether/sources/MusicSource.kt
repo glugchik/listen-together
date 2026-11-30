@@ -66,7 +66,11 @@ data class ArtistPage(
  * Поиск и получение звука с YouTube Music и SoundCloud через NewPipeExtractor.
  * Всё выполняется на телефоне: сервер комнат музыку не видит и не передаёт.
  */
-class MusicSource(http: OkHttpClient) : TrackSource {
+class MusicSource(
+    http: OkHttpClient,
+    /** Какое качество выбирать сейчас (в комнате — всегда одинаковое для всех). */
+    private val quality: () -> StreamSelector.Quality = { StreamSelector.Quality.HIGH },
+) : TrackSource {
     init {
         val locale = Locale.getDefault()
         NewPipe.init(NewPipeDownloader(http), Localization.fromLocale(locale), ContentCountry(locale.country.ifEmpty { "US" }))
@@ -200,7 +204,9 @@ class MusicSource(http: OkHttpClient) : TrackSource {
 
     override suspend fun resolve(trackId: String): PlayableStream = withContext(Dispatchers.IO) {
         if (trackId == TestTrack.TRACK_ID) return@withContext TestTrack.stream
-        synchronized(cache) { cache[trackId] }?.takeIf { System.currentTimeMillis() - it.at < CACHE_MS }?.let {
+        val q = quality()
+        val key = "$trackId|$q"
+        synchronized(cache) { cache[key] }?.takeIf { System.currentTimeMillis() - it.at < CACHE_MS }?.let {
             return@withContext it.stream
         }
         val id = TrackId.parse(trackId) ?: throw TrackUnavailableException("Неверный трек")
@@ -216,8 +222,8 @@ class MusicSource(http: OkHttpClient) : TrackSource {
                     format = when (s.format) {
                         MediaFormat.M4A -> StreamSelector.Format.M4A
                         MediaFormat.MP3 -> StreamSelector.Format.MP3
-                        MediaFormat.OPUS -> StreamSelector.Format.OPUS
-                        MediaFormat.WEBMA, MediaFormat.WEBMA_OPUS -> StreamSelector.Format.WEBMA
+                        MediaFormat.OPUS, MediaFormat.WEBMA_OPUS -> StreamSelector.Format.OPUS
+                        MediaFormat.WEBMA -> StreamSelector.Format.WEBMA
                         else -> StreamSelector.Format.OTHER
                     },
                     delivery = when (s.deliveryMethod) {
@@ -225,11 +231,14 @@ class MusicSource(http: OkHttpClient) : TrackSource {
                         DeliveryMethod.HLS -> StreamSelector.Delivery.HLS
                         else -> StreamSelector.Delivery.OTHER
                     },
-                    bitrate = s.averageBitrate,
+                    // NewPipe отдаёт средний битрейт в кбит/с, а пиковый — в бит/с; берём средний
+                    bitrate = if (s.averageBitrate > 0) s.averageBitrate * 1000 else s.bitrate.coerceAtLeast(0),
                     isOriginalTrack = s.audioTrackType == null || s.audioTrackType == AudioTrackType.ORIGINAL,
                 )
             },
+            q,
         ) ?: throw TrackUnavailableException("У этого трека нет подходящего звука")
+        synchronized(labels) { labels[trackId] = StreamSelector.label(chosen) }
 
         pickImage(info.thumbnails, targetPx = 720)?.let { synchronized(artworkCache) { artworkCache[trackId] = it } }
         rememberRelated(trackId, id.service, info)
@@ -238,9 +247,16 @@ class MusicSource(http: OkHttpClient) : TrackSource {
             uri = Uri.parse(s.content),
             mimeType = if (chosen.delivery == StreamSelector.Delivery.HLS) MimeTypes.APPLICATION_M3U8 else null,
         )
-        synchronized(cache) { cache[trackId] = Cached(stream, System.currentTimeMillis()) }
+        synchronized(cache) { cache[key] = Cached(stream, System.currentTimeMillis()) }
         stream
     }
+
+    private val labels = object : LinkedHashMap<String, String>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 100
+    }
+
+    /** Какой звук выбран для трека: «Opus · 160 кбит/с» (после загрузки). */
+    fun qualityLabel(trackId: String): String? = synchronized(labels) { labels[trackId] }
 
     // ---------- Похожие треки (для автопродолжения и подборок) ----------
 
@@ -285,7 +301,7 @@ class MusicSource(http: OkHttpClient) : TrackSource {
             ?.url
 
     override fun invalidate(trackId: String) {
-        synchronized(cache) { cache.remove(trackId) }
+        synchronized(cache) { cache.keys.removeAll { it.startsWith("$trackId|") } }
     }
 
     /** Переводим ошибки библиотеки в понятные сообщения. */

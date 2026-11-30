@@ -29,6 +29,7 @@ import io.github.glugchik.listentogether.room.EncryptedHostTokenStore
 import io.github.glugchik.listentogether.room.RoomClient
 import io.github.glugchik.listentogether.sources.Artwork
 import io.github.glugchik.listentogether.sources.MusicSource
+import io.github.glugchik.listentogether.sources.StreamSelector
 import io.github.glugchik.listentogether.ui.theme.ArtworkColors
 import io.github.glugchik.listentogether.ui.theme.toArtworkColors
 import kotlinx.coroutines.CoroutineScope
@@ -66,7 +67,19 @@ class AppSession(private val app: Application) {
 
     val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    val music = MusicSource(http)
+    private val _quality = MutableStateFlow(
+        runCatching { StreamSelector.Quality.valueOf(prefs.getString("quality", null) ?: "") }.getOrDefault(StreamSelector.Quality.HIGH),
+    )
+    /** Качество звука, выбранное для прослушивания одному. */
+    val quality = _quality.asStateFlow()
+
+    fun setQuality(q: StreamSelector.Quality) {
+        _quality.value = q
+        prefs.edit().putString("quality", q.name).apply()
+    }
+
+    /** В комнате у всех одно правило (высокое качество) — иначе телефоны разойдутся по такту. */
+    val music = MusicSource(http) { if (client.room.value != null) StreamSelector.Quality.HIGH else _quality.value }
 
     val client = RoomClient(
         hostTokens = EncryptedHostTokenStore(app),

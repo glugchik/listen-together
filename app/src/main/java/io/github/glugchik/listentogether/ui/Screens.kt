@@ -202,7 +202,12 @@ private fun MainScreen(vm: RoomViewModel) {
                     }
                     Tab.LIBRARY -> {
                         Spacer(Modifier.height(8.dp))
-                        Text("Библиотека", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        var settings by remember { mutableStateOf(false) }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Библиотека", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { settings = true }) { Icon(painterResource(R.drawable.ic_settings), "Настройки") }
+                        }
+                        if (settings) SettingsDialog(vm, onDismiss = { settings = false })
                         LibraryTab(vm, openPlaylist, onOpenPlaylist = { openPlaylist = it }) {
                             QueueTab(vm, state, inRoom = currentRoom != null, canControl, onOpenSearch = { tab = Tab.SEARCH })
                         }
@@ -235,6 +240,7 @@ private fun MainScreen(vm: RoomViewModel) {
                     onToggleFavorite = { vm.toggleFavorite(SavedTrack.from(track)) },
                     onAddToPlaylist = { addToPlaylist = SavedTrack.from(track) },
                     onOpenTogether = { expanded = false; tab = Tab.TOGETHER },
+                    qualityLabel = if (loading) null else vm.qualityLabel(track.trackId),
                     onOpenArtist = if (track.artist != null) {
                         { expanded = false; vm.openArtistOf(track.trackId, track.artist) }
                     } else null,
@@ -641,6 +647,7 @@ private fun QueueTab(vm: RoomViewModel, state: RoomState?, inRoom: Boolean, canC
 @Composable
 private fun SearchPanel(vm: RoomViewModel) {
     val search by vm.search.collectAsStateWithLifecycle()
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
     Text("Найти музыку", style = MaterialTheme.typography.titleMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         MusicService.entries.forEach { svc ->
@@ -663,7 +670,8 @@ private fun SearchPanel(vm: RoomViewModel) {
         singleLine = true,
         shape = RoundedCornerShape(28.dp),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { vm.runSearch() }),
+        // Нажали «Поиск» — прячем клавиатуру, чтобы были видны результаты.
+        keyboardActions = KeyboardActions(onSearch = { vm.runSearch(); focus.clearFocus() }),
         modifier = Modifier.fillMaxWidth(),
     )
     search.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

@@ -301,6 +301,12 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- Автопродолжение и подборка «Похоже на …» ----------
 
+    val quality = session.quality
+    fun setQuality(q: io.github.glugchik.listentogether.sources.StreamSelector.Quality) = session.setQuality(q)
+
+    /** Какой звук играет: «Opus · 160 кбит/с». */
+    fun qualityLabel(trackId: String): String? = music.qualityLabel(trackId)
+
     val autoplay = session.autoplay
     fun setAutoplay(on: Boolean) = session.setAutoplay(on)
 

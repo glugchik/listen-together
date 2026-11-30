@@ -25,6 +25,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,6 +46,7 @@ import io.github.glugchik.listentogether.R
 import io.github.glugchik.listentogether.library.Library
 import io.github.glugchik.listentogether.library.Playlist
 import io.github.glugchik.listentogether.library.SavedTrack
+import io.github.glugchik.listentogether.sources.StreamSelector
 import io.github.glugchik.listentogether.ui.components.ArtworkImage
 import io.github.glugchik.listentogether.ui.components.formatTime
 
@@ -387,5 +390,54 @@ private fun NameDialog(title: String, initial: String, confirm: String, onDismis
         },
         confirmButton = { TextButton(onClick = { onConfirm(name) }, enabled = name.isNotBlank()) { Text(confirm) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}
+
+/** Настройки: качество звука и автопродолжение. */
+@Composable
+fun SettingsDialog(vm: RoomViewModel, onDismiss: () -> Unit) {
+    val quality by vm.quality.collectAsStateWithLifecycle()
+    val autoplay by vm.autoplay.collectAsStateWithLifecycle()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Настройки") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Качество звука", style = MaterialTheme.typography.titleSmall)
+                listOf(
+                    StreamSelector.Quality.HIGH to ("Высокое" to "Opus ~160 кбит/с — лучший звук"),
+                    StreamSelector.Quality.SAVER to ("Экономия трафика" to "Opus ~70 кбит/с — для мобильного интернета"),
+                ).forEach { (q, text) ->
+                    Surface(
+                        onClick = { vm.setQuality(q) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (quality == q) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = quality == q, onClick = { vm.setQuality(q) })
+                            Column(Modifier.padding(start = 4.dp)) {
+                                Text(text.first, style = MaterialTheme.typography.bodyLarge)
+                                Text(text.second, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+                Text(
+                    "Действует со следующей песни. В комнате у всех всегда высокое качество — так звук не расходится.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.size(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Автопродолжение", style = MaterialTheme.typography.titleSmall)
+                        Text("Похожие песни, когда очередь закончится", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = autoplay, onCheckedChange = vm::setAutoplay)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } },
     )
 }
