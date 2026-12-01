@@ -14,23 +14,42 @@ android {
         applicationId = "io.github.glugchik.listentogether"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // Версию задаёт сборка релиза на GitHub (из тега вида v0.2.0); дома — 0.1.0.
+        versionName = providers.environmentVariable("LT_VERSION_NAME").getOrElse("0.1.0")
+        versionCode = versionCodeOf(versionName!!)
+    }
+
+    // Ключ подписи берётся только из переменных окружения (на GitHub — из Secrets).
+    // В репозитории ключа нет и никогда не будет.
+    val keystorePath = providers.environmentVariable("LT_KEYSTORE_FILE").orNull
+    signingConfigs {
+        if (keystorePath != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = providers.environmentVariable("LT_KEYSTORE_PASSWORD").get()
+                keyAlias = providers.environmentVariable("LT_KEY_ALIAS").get()
+                keyPassword = providers.environmentVariable("LT_KEY_PASSWORD").get()
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
         debug {
-            // Эмулятор видит компьютер по адресу 10.0.2.2. Без шифрования — только в debug-сборке.
-            // в тестовой сборке тоже сервер в интернете; адрес можно поменять на экране «Вместе»
+            // В тестовой сборке тоже сервер в интернете; адрес можно поменять на экране «Вместе»
+            // (ws:// без шифрования разрешён только здесь, например для своего компьютера).
             buildConfigField("String", "DEFAULT_SERVER_URL", "\"wss://listen-together-ywnb.onrender.com\"")
             buildConfigField("boolean", "ALLOW_INSECURE_WS", "true")
         }
         release {
+            // без ключа release-сборка получается неподписанной (поставить её нельзя — так и задумано)
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Адрес настоящего сервера появится на шаге деплоя. В release — только wss://.
-            // сервер комнат на Render (TLS даёт хостинг)
+            // сервер комнат на Render (TLS даёт хостинг). В release — только wss://.
             buildConfigField("String", "DEFAULT_SERVER_URL", "\"wss://listen-together-ywnb.onrender.com\"")
             buildConfigField("boolean", "ALLOW_INSECURE_WS", "false")
         }
@@ -76,4 +95,11 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+}
+
+/** «1.2.3» → 10203: у каждой следующей версии номер больше, иначе Android не даст обновиться. */
+fun versionCodeOf(name: String): Int {
+    val parts = name.split('.').map { it.toIntOrNull() ?: error("Версия должна быть вида 1.2.3, а не $name") }
+    require(parts.size == 3 && parts.all { it in 0..99 }) { "Версия должна быть вида 1.2.3 (числа до 99), а не $name" }
+    return parts[0] * 10000 + parts[1] * 100 + parts[2]
 }

@@ -1,0 +1,89 @@
+# Сборка подписанного .apk и публикация в Releases.
+# Запускается, когда на GitHub появляется тег вида v0.2.0 (так выпускается новая версия).
+# Ключ подписи хранится только в GitHub Secrets, в репозитории его нет.
+name: build-apk
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # нужно только чтобы создать релиз
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Версия из тега
+        id: ver
+        run: |
+          name="${GITHUB_REF_NAME#v}"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Тесты приложения
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
+      - name: Ключ подписи из Secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.LT_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then echo "Нет секрета LT_KEYSTORE_BASE64"; exit 1; fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+
+      - name: Сборка подписанного .apk
+        env:
+          LT_VERSION_NAME: ${{ steps.ver.outputs.name }}
+          LT_KEYSTORE_FILE: ${{ runner.temp }}/release.jks
+          LT_KEYSTORE_PASSWORD: ${{ secrets.LT_KEYSTORE_PASSWORD }}
+          LT_KEY_ALIAS: ${{ secrets.LT_KEY_ALIAS }}
+          LT_KEY_PASSWORD: ${{ secrets.LT_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Убрать ключ
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Проверка подписи и SHA-256
+        id: apk
+        run: |
+          src=app/build/outputs/apk/release/app-release.apk
+          out="ListenTogether-${{ steps.ver.outputs.name }}.apk"
+          cp "$src" "$out"
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$apksigner" verify --print-certs "$out" | grep -i "SHA-256 digest" | head -1
+          sha256sum "$out" > "$out.sha256"
+          cat "$out.sha256"
+          echo "file=$out" >> "$GITHUB_OUTPUT"
+          echo "sha=$(cut -d' ' -f1 "$out.sha256")" >> "$GITHUB_OUTPUT"
+
+      - name: Релиз на GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILE: ${{ steps.apk.outputs.file }}
+          SHA: ${{ steps.apk.outputs.sha }}
+        run: |
+          cat > notes.md <<EOF
+          Скачайте **$FILE** ниже (раздел Assets) и откройте на телефоне Android.
+          Первый раз телефон попросит разрешить установку из этого источника — это нормально.
+
+          Контрольная сумма SHA-256 (для проверки, что файл не подменили):
+          \`$SHA\`
+          EOF
+          gh release create "$GITHUB_REF_NAME" "$FILE" "$FILE.sha256" \
+            --repo "$GITHUB_REPOSITORY" --title "Listen Together $GITHUB_REF_NAME" --notes-file notes.md

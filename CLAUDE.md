@@ -81,8 +81,8 @@ listen-together/
      F4 ✅ качество звука (Opus ~160 кбит/с, «Экономия» ~70 одному; в комнате у всех одно правило); F5 ✅ «Слушать вместе» превращает свою очередь в комнату (текущий трек с того же места + до 14 следующих).
    Порядок сейчас: A ✅, B ✅, C ✅, F1 ✅, F2 ✅, F3 ✅, F4 ✅, F5 ✅, D ✅, дальше E.
    Не берём из SpatialFlow: автоустановку обновлений, вход Google/аккаунты, локальную библиотеку, crossfade, лишние разрешения, неофициальные источники текстов.
-5. GitHub Actions: сборка подписанного .apk, публикация в Releases с SHA-256.
-6. ✅ Сервер на Render (wss://listen-together-ywnb.onrender.com, Франкфурт, бесплатно; TRUST_PROXY_HOPS=3). Осталось: docs для друзей.
+5. ✅ GitHub Actions (build-apk.yml): тег vX.Y.Z → тесты, подписанный .apk, Release с SHA-256. Ключ — только в GitHub Secrets (LT_KEYSTORE_BASE64, LT_KEYSTORE_PASSWORD, LT_KEY_ALIAS, LT_KEY_PASSWORD), копия у владельца вне репозитория. versionCode из версии (1.2.3 → 10203).
+6. ✅ Сервер на Render (wss://listen-together-ywnb.onrender.com, Франкфурт, бесплатно; TRUST_PROXY_HOPS=3). Инструкция для друзей: docs/install.md.
 
 Потом, по желанию: экспериментальное «зеркало» приложения SoundCloud на Android (NotificationListenerService, только по явному согласию пользователя).
 

@@ -155,7 +155,6 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
-        watchRecs()
         viewModelScope.launch {
             client.events.collect { e ->
                 _message.value = when (e) {
@@ -361,6 +360,10 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _recs = MutableStateFlow<Recs?>(null)
     val recs = _recs.asStateFlow()
+
+    // Запускаем только после того, как _recs создан: подписка срабатывает сразу,
+    // и при пустой истории (новая установка) раньше здесь было падение.
+    init { watchRecs() }
 
     private fun watchRecs() {
         viewModelScope.launch {
