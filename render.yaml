@@ -23,3 +23,7 @@ services:
       # сервер за прокси Render: настоящий адрес клиента — в X-Forwarded-For
       - key: TRUST_PROXY
         value: "1"
+      # перед сервером два прокси Render: адрес клиента — третий с конца в X-Forwarded-For
+      # (проверено через /proxy-check: {"forwardedFor":3})
+      - key: TRUST_PROXY_HOPS
+        value: "3"

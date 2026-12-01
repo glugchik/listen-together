@@ -82,7 +82,7 @@ listen-together/
    Порядок сейчас: A ✅, B ✅, C ✅, F1 ✅, F2 ✅, F3 ✅, F4 ✅, F5 ✅, D ✅, дальше E.
    Не берём из SpatialFlow: автоустановку обновлений, вход Google/аккаунты, локальную библиотеку, crossfade, лишние разрешения, неофициальные источники текстов.
 5. GitHub Actions: сборка подписанного .apk, публикация в Releases с SHA-256.
-6. Деплой сервера на бесплатный хостинг (Render или Fly.io), docs для друзей.
+6. ✅ Сервер на Render (wss://listen-together-ywnb.onrender.com, Франкфурт, бесплатно; TRUST_PROXY_HOPS=3). Осталось: docs для друзей.
 
 Потом, по желанию: экспериментальное «зеркало» приложения SoundCloud на Android (NotificationListenerService, только по явному согласию пользователя).
 

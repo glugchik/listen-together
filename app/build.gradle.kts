@@ -21,7 +21,8 @@ android {
     buildTypes {
         debug {
             // Эмулятор видит компьютер по адресу 10.0.2.2. Без шифрования — только в debug-сборке.
-            buildConfigField("String", "DEFAULT_SERVER_URL", "\"ws://10.0.2.2:8080\"")
+            // в тестовой сборке тоже сервер в интернете; адрес можно поменять на экране «Вместе»
+            buildConfigField("String", "DEFAULT_SERVER_URL", "\"wss://listen-together-ywnb.onrender.com\"")
             buildConfigField("boolean", "ALLOW_INSECURE_WS", "true")
         }
         release {
@@ -29,7 +30,8 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Адрес настоящего сервера появится на шаге деплоя. В release — только wss://.
-            buildConfigField("String", "DEFAULT_SERVER_URL", "\"wss://example.invalid\"")
+            // сервер комнат на Render (TLS даёт хостинг)
+            buildConfigField("String", "DEFAULT_SERVER_URL", "\"wss://listen-together-ywnb.onrender.com\"")
             buildConfigField("boolean", "ALLOW_INSECURE_WS", "false")
         }
     }
