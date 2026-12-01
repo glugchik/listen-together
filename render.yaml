@@ -1,0 +1,25 @@
+# Настройки бесплатного сервера комнат на Render (https://render.com).
+# Render сам даёт https/wss (TLS), сервер внутри слушает обычный порт из переменной PORT.
+# Аудио через сервер не идёт — только команды и состояние комнат.
+services:
+  - type: web
+    name: listen-together
+    runtime: node
+    plan: free
+    region: frankfurt
+    rootDir: server
+    # devDependencies нужны для сборки TypeScript
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: node dist/index.js
+    healthCheckPath: /health
+    # обновлять сервер только после того, как тесты сервера на GitHub прошли
+    autoDeployTrigger: checksPass
+    buildFilter:
+      paths:
+        - server/**
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # сервер за прокси Render: настоящий адрес клиента — в X-Forwarded-For
+      - key: TRUST_PROXY
+        value: "1"

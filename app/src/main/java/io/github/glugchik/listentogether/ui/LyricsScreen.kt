@@ -65,12 +65,12 @@ fun LyricsScreen(
     val scheme = MaterialTheme.colorScheme
     LaunchedEffect(track.trackId) { vm.loadLyrics(track) }
 
-    // Позицию спрашиваем у плеера 10 раз в секунду — строки меняются точно в такт.
+    // Позицию спрашиваем у плеера 20 раз в секунду — строки меняются точно в такт.
     var position by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) {
         while (true) {
             position = vm.playerPositionMs()
-            delay(100)
+            delay(50)
         }
     }
 
@@ -109,7 +109,7 @@ fun LyricsScreen(
                         Icon(painterResource(R.drawable.ic_music_note), null, Modifier.size(48.dp), tint = scheme.primary)
                         Text("Песня без слов", style = MaterialTheme.typography.titleLarge)
                     }
-                    !lyrics.synced.isNullOrEmpty() -> SyncedLyrics(lyrics.synced, lyrics.lineAt(position), canControl, onSeekTo)
+                    !lyrics.synced.isNullOrEmpty() -> SyncedLyrics(lyrics.synced, lyrics.lineAt(position + LYRICS_LEAD_MS), canControl, onSeekTo)
                     else -> Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp)) {
                         Text("Текст без синхронизации", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
                         Spacer(Modifier.height(12.dp))
@@ -127,6 +127,12 @@ fun LyricsScreen(
         }
     }
 }
+
+/**
+ * Строку подсвечиваем чуть раньше, чем её начинают петь: глазу нужно мгновение, чтобы её прочитать,
+ * иначе кажется, что текст отстаёт (так делают и большие плееры).
+ */
+private const val LYRICS_LEAD_MS = 350L
 
 @Composable
 private fun Center(content: @Composable () -> Unit) {
@@ -163,7 +169,7 @@ private fun SyncedLyrics(
                         i < current -> scheme.onSurface.copy(alpha = 0.55f)
                         else -> scheme.onSurface.copy(alpha = 0.32f)
                     },
-                    tween(250),
+                    tween(120),
                     label = "line",
                 )
                 Text(

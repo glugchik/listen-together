@@ -25,6 +25,12 @@ export interface ServerOptions {
    * которое дописал сам прокси (клиент не может его подделать).
    */
   trustProxy?: boolean;
+  /**
+   * Сколько прокси хостинга стоит перед сервером (обычно 1). Каждый прокси дописывает
+   * в конец X-Forwarded-For адрес того, кто к нему пришёл, поэтому адрес клиента —
+   * N-й с конца. Всё, что левее, мог подделать сам клиент.
+   */
+  proxyHops?: number;
 }
 
 export interface RunningServer {
@@ -49,14 +55,22 @@ const CLOSE_KICKED = 4000;
 const CLOSE_TOO_MANY_CONNECTIONS = 4001;
 const CLOSE_ABUSE = 4002;
 
-function clientIp(req: IncomingMessage, trustProxy: boolean): string {
-  if (trustProxy) {
-    const header = req.headers['x-forwarded-for'];
-    const value = Array.isArray(header) ? header.join(',') : header;
-    const last = value?.split(',').pop()?.trim();
-    if (last) return last;
-  }
-  return req.socket.remoteAddress ?? 'unknown';
+function forwardedEntries(req: IncomingMessage): string[] {
+  const header = req.headers['x-forwarded-for'];
+  const value = Array.isArray(header) ? header.join(',') : header;
+  return (value ?? '').split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+}
+
+/** Адрес клиента: N-й с конца в X-Forwarded-For (N = число прокси хостинга). */
+export function pickClientIp(entries: string[], hops: number, fallback: string): string {
+  if (entries.length === 0) return fallback;
+  const index = Math.max(0, entries.length - Math.max(1, hops));
+  return entries[index] ?? fallback;
+}
+
+function clientIp(req: IncomingMessage, trustProxy: boolean, hops: number): string {
+  const remote = req.socket.remoteAddress ?? 'unknown';
+  return trustProxy ? pickClientIp(forwardedEntries(req), hops, remote) : remote;
 }
 
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
@@ -72,6 +86,11 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     // Простая проверка «жив ли сервер» для хостинга. Больше HTTP ничего не отдаёт.
     if (req.url === '/health') {
       res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
+      return;
+    }
+    // Проверка настройки прокси: сколько адресов в X-Forwarded-For (сами адреса не показываем).
+    if (req.url === '/proxy-check' && options.trustProxy) {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ forwardedFor: forwardedEntries(req).length }));
       return;
     }
     res.writeHead(404).end();
@@ -250,7 +269,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   }
 
   wss.on('connection', (ws, req) => {
-    const ipHash = hashIp(clientIp(req, options.trustProxy ?? false));
+    const ipHash = hashIp(clientIp(req, options.trustProxy ?? false, options.proxyHops ?? 1));
     const count = connectionsPerIp.get(ipHash) ?? 0;
     if (count >= limits.maxConnectionsPerIp) {
       ws.close(CLOSE_TOO_MANY_CONNECTIONS, 'too many connections');
