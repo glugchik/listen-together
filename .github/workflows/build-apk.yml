@@ -63,7 +63,7 @@ jobs:
         id: apk
         run: |
           src=app/build/outputs/apk/release/app-release.apk
-          out="ListenTogether-${{ steps.ver.outputs.name }}.apk"
+          out="Unison-${{ steps.ver.outputs.name }}.apk"
           cp "$src" "$out"
           apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
           "$apksigner" verify --print-certs "$out" | grep -i "SHA-256 digest" | head -1
@@ -86,4 +86,4 @@ jobs:
           \`$SHA\`
           EOF
           gh release create "$GITHUB_REF_NAME" "$FILE" "$FILE.sha256" \
-            --repo "$GITHUB_REPOSITORY" --title "Listen Together $GITHUB_REF_NAME" --notes-file notes.md
+            --repo "$GITHUB_REPOSITORY" --title "Unison $GITHUB_REF_NAME" --notes-file notes.md

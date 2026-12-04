@@ -44,7 +44,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import io.github.glugchik.listentogether.sources.SearchResult
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
@@ -130,11 +132,40 @@ class AppSession(private val app: Application) {
     /** Для какой песни уже искали похожие (чтобы не искать дважды). */
     private var autoplayFor: String? = null
 
+    /**
+     * «Режим исполнителя»: включили песню со страницы артиста — когда его список кончится,
+     * снова играют только его песни (вперемешку), пока не включите что-то другое.
+     */
+    private data class ArtistLoop(val contextId: Long, val name: String, val tracks: List<SearchResult>)
+    private var artistLoop: ArtistLoop? = null
+
+    /** Запомнить, что текущий список — песни исполнителя [name]. */
+    fun keepPlayingArtist(contextId: Long, name: String, tracks: List<SearchResult>) {
+        artistLoop = ArtistLoop(contextId, name, tracks.take(MAX_ARTIST_LOOP))
+    }
+
+    /** Список ещё дополняется (остальные песни готовятся) — похожие пока не подставлять. */
+    @Volatile private var fillingContext: Long? = null
+
+    fun startFilling(contextId: Long) { fillingContext = contextId }
+
+    fun doneFilling(contextId: Long) {
+        if (fillingContext == contextId) fillingContext = null
+        maybeAutoplay()
+    }
+
     private fun maybeAutoplay() {
-        if (inRoom || !_autoplay.value || !local.needsMore || local.extras.value.repeat != RepeatMode.OFF) return
+        if (inRoom || !local.needsMore || local.extras.value.repeat != RepeatMode.OFF) return
+        if (fillingContext == local.contextId) return
         val cur = local.state.value?.current ?: return
+        val loop = artistLoop?.takeIf { it.contextId == local.contextId }
+        if (loop == null && !_autoplay.value) return
         if (autoplayFor == cur.id) return
         autoplayFor = cur.id
+        if (loop != null) {
+            scope.launch { continueArtist(loop, cur) }
+            return
+        }
         scope.launch {
             val recent = library.data.value.history.take(30).map { it.trackId }.toSet() + cur.trackId
             val related = runCatching { music.related(cur.trackId) }.getOrDefault(emptyList())
@@ -146,9 +177,24 @@ class AppSession(private val app: Application) {
                 .filter { it.trackId !in recent }
                 .distinctBy { it.trackId }
                 .take(AUTOPLAY_COUNT)
+            // список ещё дополняется — похожие не подставляем (попробуем снова, когда он готов)
+            if (fillingContext == local.contextId) { autoplayFor = null; return@launch }
             // пока искали, могли включить другую песню или добавить что-то в очередь
             if (local.state.value?.current?.id == cur.id) local.continueWith("Похожие на: ${cur.title.take(40)}", tracks)
         }
+    }
+
+    /** Ещё круг песен того же исполнителя (без текущей), вперемешку. */
+    private suspend fun continueArtist(loop: ArtistLoop, cur: io.github.glugchik.listentogether.room.QueueItem) {
+        val tracks = coroutineScope {
+            loop.tracks.shuffled().take(ARTIST_ROUND)
+                .map { r -> async { runCatching { music.toTrackInput(r) }.getOrNull() } }
+                .awaitAll()
+        }.filterNotNull().filter { it.trackId != cur.trackId }.distinctBy { it.trackId }
+        if (local.state.value?.current?.id != cur.id) return // пока готовили, включили другое
+        local.continueWith(loop.name, tracks)
+        // новый круг — тот же исполнитель
+        artistLoop = loop.copy(contextId = local.contextId)
     }
 
     /** Мы сейчас в комнате? */
@@ -325,6 +371,9 @@ class AppSession(private val app: Application) {
     // ---------- Очередь ----------
 
     fun queueAdd(track: TrackInput) = if (inRoom) client.queueAdd(track) else local.add(track)
+    /** Одному: убрать всё, что добавили «В очередь» вручную. */
+    fun clearManualQueue() { if (!inRoom) local.clearManual() }
+
     fun queueRemove(itemId: String) = if (inRoom) client.queueRemove(itemId) else local.remove(itemId)
     fun queueMove(itemId: String, toIndex: Int) = if (inRoom) client.queueMove(itemId, toIndex) else local.move(itemId, toIndex)
 
@@ -378,6 +427,8 @@ class AppSession(private val app: Application) {
         const val ROOM_BATCH = 15
         /** Сколько похожих треков ставить при автопродолжении. */
         const val AUTOPLAY_COUNT = 10
+        private const val MAX_ARTIST_LOOP = 60
+        private const val ARTIST_ROUND = 20
     }
 
     // ---------- Цвета обложки ----------

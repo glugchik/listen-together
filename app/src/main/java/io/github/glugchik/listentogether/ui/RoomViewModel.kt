@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.awaitAll
 
 class RoomViewModel(app: Application) : AndroidViewModel(app) {
     /** Комната и плеер живут в общем объекте приложения — экран только показывает их. */
@@ -130,7 +132,7 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         toastJob = viewModelScope.launch { kotlinx.coroutines.delay(2000); _toast.value = null }
     }
 
-    // ---------- «Поделиться → Listen Together» ----------
+    // ---------- «Поделиться → Unison» ----------
 
     fun handleShare(text: String?) {
         val link = ShareLinks.parse(text)
@@ -273,7 +275,7 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Нажали трек в списке результатов (поиск, страница исполнителя): он играет, дальше — следующие. */
-    fun playFromResults(results: List<SearchResult>, r: SearchResult, contextName: String) {
+    fun playFromResults(results: List<SearchResult>, r: SearchResult, contextName: String, artistMode: Boolean = false) {
         val s = _search.value
         if (s.adding != null) return
         _search.value = s.copy(adding = r.url)
@@ -291,9 +293,17 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
             }
             // Остальные результаты после нажатого — продолжение «списка».
             val ctx = session.local.contextId
-            val rest = results.dropWhile { it.url != r.url }.drop(1).take(MAX_SEARCH_CONTEXT)
-            val tail = rest.mapNotNull { runCatching { music.toTrackInput(it) }.getOrNull() }
+            session.startFilling(ctx)
+            val after = results.dropWhile { it.url != r.url }.drop(1)
+            // У исполнителя — по кругу: после последней песни идут те, что были до нажатой.
+            val before = if (artistMode) results.takeWhile { it.url != r.url } else emptyList()
+            val rest = (after + before).take(MAX_SEARCH_CONTEXT)
+            val tail = coroutineScope {
+                rest.map { async { runCatching { music.toTrackInput(it) }.getOrNull() } }.awaitAll()
+            }.filterNotNull()
             session.local.appendToContext(ctx, tail)
+            if (artistMode) session.keepPlayingArtist(ctx, contextName, results)
+            session.doneFilling(ctx)
         }
     }
 
@@ -453,12 +463,13 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         if (!session.inRoom && session.local.extras.value.shuffle != shuffle) session.toggleShuffle()
         // Перемешать — начинаем со случайной песни, остальные тоже вперемешку.
         val list = if (shuffle) page.tracks.shuffled() else page.tracks
-        playFromResults(list, list.first(), page.ref.name)
+        playFromResults(list, list.first(), page.ref.name, artistMode = true)
     }
 
     // ---------- Очередь ----------
 
     fun removeFromQueue(itemId: String) = session.queueRemove(itemId)
+    fun clearManualQueue() = session.clearManualQueue()
 
     fun moveInQueue(itemId: String, toIndex: Int) = session.queueMove(itemId, toIndex)
 

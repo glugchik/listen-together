@@ -155,4 +155,15 @@ class LocalPlaybackTest {
         assertEquals("Похожие на: Song 2", lp.extras.value.contextName)
         assertEquals("Song 2", lp.state.value!!.current?.title) // текущая продолжает играть
     }
+
+    @Test
+    fun `очистить ручную очередь - продолжение списка остаётся`() {
+        lp.playFrom(listOf(t(1), t(2), t(3)), 0, "Список")
+        lp.add(t(8), playIfIdle = false)
+        lp.add(t(9), playIfIdle = false)
+        assertEquals(listOf("Song 8", "Song 9", "Song 2", "Song 3"), titles())
+        lp.clearManual()
+        assertEquals(listOf("Song 2", "Song 3"), titles())
+        assertEquals(0, lp.extras.value.manualCount)
+    }
 }

@@ -320,6 +320,13 @@ class LocalPlayback(
         publish()
     }
 
+    /** Очистить то, что добавили «В очередь» вручную (продолжение списка остаётся). */
+    fun clearManual() {
+        if (manual.isEmpty()) return
+        manual = emptyList()
+        publish()
+    }
+
     /** Остановить и очистить всё. */
     fun clear() {
         current = null

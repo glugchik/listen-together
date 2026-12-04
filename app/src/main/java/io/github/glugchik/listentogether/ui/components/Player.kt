@@ -184,6 +184,7 @@ fun NowPlayingScreen(
     onAddToPlaylist: () -> Unit,
     onOpenTogether: () -> Unit,
     onOpenLyrics: () -> Unit,
+    onOpenQueue: () -> Unit = {},
     /** Открыть страницу исполнителя (null — неизвестен). */
     onOpenArtist: (() -> Unit)?,
     /** Какой звук играет («Opus · 160 кбит/с»), если уже известно. */
@@ -286,6 +287,7 @@ fun NowPlayingScreen(
                     onClick = onToggleFavorite,
                 )
                 ActionPill(R.drawable.ic_lyrics, "Текст", active = false, onClick = onOpenLyrics)
+                ActionPill(R.drawable.ic_queue_music, "Очередь", active = false, onClick = onOpenQueue)
                 ActionPill(R.drawable.ic_playlist_add, "Плейлист", active = false, onClick = onAddToPlaylist)
                 ActionPill(R.drawable.ic_people, if (roomCode != null) roomCode else "Вместе", active = roomCode != null, onClick = onOpenTogether)
             }
@@ -375,15 +377,15 @@ fun NowPlayingScreen(
             }
 
             Spacer(Modifier.weight(0.4f))
-            nextUp?.let {
-                Surface(color = scheme.surfaceContainer, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(painterResource(R.drawable.ic_queue_music), contentDescription = null, tint = scheme.onSurfaceVariant)
-                        Column(Modifier.padding(start = 12.dp)) {
-                            Text("Далее", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-                            Text(it.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+            // «Далее» — нажмите, чтобы открыть всю очередь.
+            Surface(onClick = onOpenQueue, color = scheme.surfaceContainer, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(R.drawable.ic_queue_music), contentDescription = null, tint = scheme.onSurfaceVariant)
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text("Далее", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                        Text(nextUp?.title ?: "Очередь пуста", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    Text("Очередь", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
                 }
             }
             if (showDebug) {

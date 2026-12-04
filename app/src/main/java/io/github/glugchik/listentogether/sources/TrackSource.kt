@@ -33,7 +33,7 @@ object TestTrack {
     val input = TrackInput(
         trackId = TRACK_ID,
         title = "Тестовый метроном",
-        artist = "Listen Together",
+        artist = "Unison",
         durationMs = 180_000,
     )
 

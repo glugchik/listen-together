@@ -51,7 +51,7 @@ import io.github.glugchik.listentogether.ui.components.ArtworkImage
 import io.github.glugchik.listentogether.ui.components.formatTime
 
 private enum class LibSection(val title: String) {
-    PLAYLISTS("Плейлисты"), FAVORITES("Любимые"), ARTISTS("Исполнители"), HISTORY("История"), QUEUE("Очередь"),
+    PLAYLISTS("Плейлисты"), FAVORITES("Любимые"), ARTISTS("Исполнители"), HISTORY("История"),
 }
 
 /** Вкладка «Библиотека»: очередь, любимые, история и плейлисты. */
@@ -60,7 +60,6 @@ fun LibraryTab(
     vm: RoomViewModel,
     openPlaylist: String?,
     onOpenPlaylist: (String?) -> Unit,
-    queueContent: @Composable () -> Unit,
 ) {
     val lib by vm.library.collectAsStateWithLifecycle()
     var chosen by rememberSaveable { mutableStateOf(LibSection.PLAYLISTS) }
@@ -79,8 +78,6 @@ fun LibraryTab(
     }
 
     when (section) {
-        LibSection.QUEUE -> queueContent()
-
         LibSection.FAVORITES -> {
             if (lib.favorites.isEmpty()) {
                 EmptyHint(R.drawable.ic_favorite_border, "Здесь будут любимые песни", "Нажмите ♡ на экране плеера, чтобы добавить песню")

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Маленький значок в уведомлении плеера (заменяет стандартный значок Media3): два круга Unison. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="120"
+    android:viewportHeight="120">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M60,34 A30,30 0 0,1 60,86 A30,30 0 0,1 60,34 Z" />
+    <path
+        android:pathData="M12,60 A30,30 0 1,0 72,60 A30,30 0 1,0 12,60 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="9" />
+    <path
+        android:pathData="M48,60 A30,30 0 1,0 108,60 A30,30 0 1,0 48,60 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="9" />
+</vector>

@@ -179,7 +179,7 @@ class LyricsClient(private val http: OkHttpClient) {
 
     companion object {
         /** Общее имя приложения — без личных данных. */
-        private const val USER_AGENT = "ListenTogether/1.0 (Android)"
+        private const val USER_AGENT = "Unison/1.0 (Android)"
         private const val MAX_BODY = 512L * 1024
         private const val MAX_PLAIN = 20_000
     }

@@ -244,6 +244,10 @@ class MusicSource(
                 TrackId.soundcloud(info.id)
             }
         } ?: throw TrackUnavailableException("Не удалось распознать трек")
+        // Обложку из списка запоминаем сразу — чтобы очередь показывала её ещё до загрузки песни.
+        result.thumbnailUrl?.takeIf { Artwork.isAllowed(it) }?.let { url ->
+            synchronized(artworkCache) { if (artworkCache[trackId.toString()] == null) artworkCache[trackId.toString()] = url }
+        }
         TrackInput(
             trackId = trackId.toString(),
             title = result.title.take(200),

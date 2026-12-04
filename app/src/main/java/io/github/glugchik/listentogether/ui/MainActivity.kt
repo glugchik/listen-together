@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
     }
 
-    /** «Поделиться → Listen Together»: берём только текст, разбор и проверка — в ShareLinks. */
+    /** «Поделиться → Unison»: берём только текст, разбор и проверка — в ShareLinks. */
     private fun handleIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             viewModel.handleShare(intent.getStringExtra(Intent.EXTRA_TEXT))

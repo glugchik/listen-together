@@ -174,7 +174,7 @@ fun ArtistScreen(vm: RoomViewModel) {
             page.tracks.forEachIndexed { i, r ->
                 var menu by remember { mutableStateOf(false) }
                 Surface(
-                    onClick = { vm.playFromResults(page.tracks, r, state.ref.name) },
+                    onClick = { vm.playFromResults(page.tracks, r, state.ref.name, artistMode = true) },
                     enabled = search.adding == null,
                     color = scheme.surfaceContainerLow,
                     shape = RoundedCornerShape(16.dp),
