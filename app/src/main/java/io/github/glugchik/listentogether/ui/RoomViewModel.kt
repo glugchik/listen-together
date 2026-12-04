@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class RoomViewModel(app: Application) : AndroidViewModel(app) {
@@ -354,6 +355,16 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
 
     val autoplay = session.autoplay
     fun setAutoplay(on: Boolean) = session.setAutoplay(on)
+
+    // ---------- Волна в плеере ----------
+    val waveEnabled = session.waveEnabled
+    fun setWaveEnabled(on: Boolean) = session.setWaveEnabled(on)
+    val waveStyle: kotlinx.coroutines.flow.StateFlow<io.github.glugchik.listentogether.ui.components.WaveStyle> =
+        session.waveStyle.map { name ->
+            io.github.glugchik.listentogether.ui.components.WaveStyle.entries.firstOrNull { it.name == name }
+                ?: io.github.glugchik.listentogether.ui.components.WaveStyle.ZIGZAG
+        }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, io.github.glugchik.listentogether.ui.components.WaveStyle.ZIGZAG)
+    fun setWaveStyle(style: io.github.glugchik.listentogether.ui.components.WaveStyle) = session.setWaveStyle(style.name)
 
     /** Подборка на главной: похожие на последнюю прослушанную песню. */
     data class Recs(val basedOn: String, val tracks: List<SearchResult>)

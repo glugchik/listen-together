@@ -101,6 +101,22 @@ class AppSession(private val app: Application) {
     /** Обложка трека: YouTube — по id, SoundCloud — из недавней загрузки или из библиотеки. */
     fun artworkFor(trackId: String): String? = music.artworkUrl(trackId) ?: library.artworkFor(trackId)
 
+    /** Волна в плеере: включена ли и какой вид (имя из WaveStyle). Только внешний вид, на звук не влияет. */
+    private val _waveEnabled = MutableStateFlow(prefs.getBoolean("wave_enabled", true))
+    val waveEnabled = _waveEnabled.asStateFlow()
+    private val _waveStyle = MutableStateFlow(prefs.getString("wave_style", null) ?: "ZIGZAG")
+    val waveStyle = _waveStyle.asStateFlow()
+
+    fun setWaveEnabled(on: Boolean) {
+        _waveEnabled.value = on
+        prefs.edit().putBoolean("wave_enabled", on).apply()
+    }
+
+    fun setWaveStyle(name: String) {
+        _waveStyle.value = name.take(32)
+        prefs.edit().putString("wave_style", name.take(32)).apply()
+    }
+
     /** Автопродолжение: когда своя очередь кончилась, включать похожие треки (как в стримингах). */
     private val _autoplay = MutableStateFlow(prefs.getBoolean("autoplay", true))
     val autoplay = _autoplay.asStateFlow()

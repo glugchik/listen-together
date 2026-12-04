@@ -4,6 +4,9 @@ import android.net.Uri
 import androidx.media3.common.MimeTypes
 import io.github.glugchik.listentogether.room.TrackInput
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.schabi.newpipe.extractor.Image
@@ -51,7 +54,34 @@ data class ArtistRef(
     val url: String,
     val name: String,
     val avatarUrl: String? = null,
+    /** Синяя галочка SoundCloud / официальный канал: настоящий исполнитель, а не чужой аккаунт с тем же именем. */
+    val verified: Boolean = false,
 )
+
+/** Аккаунт из поиска исполнителей — с тем, по чему отличаем настоящего артиста от однофамильцев. */
+data class ArtistCandidate(val ref: ArtistRef, val followers: Long, val tracks: Long, val verified: Boolean)
+
+/**
+ * На SoundCloud по имени артиста находится много чужих аккаунтов (фанаты, перезаливы).
+ * Если есть аккаунты с галочкой — показываем только их. Если нет — несколько самых крупных,
+ * а мелкие копии («Пошлая Молли», 4 подписчика) скрываем.
+ */
+object ArtistFilter {
+    const val MIN_FOLLOWERS = 1000L
+
+    fun pickReal(candidates: List<ArtistCandidate>, limit: Int): List<ArtistRef> {
+        val verified = candidates.filter { it.verified }
+        if (verified.isNotEmpty()) return verified.sortedByDescending { it.followers }.take(limit).map { it.ref.copy(verified = true) }
+        val byFollowers = candidates.sortedByDescending { it.followers }
+        val big = byFollowers.filter { it.followers >= MIN_FOLLOWERS && it.tracks > 0 }
+        val top = byFollowers.firstOrNull()
+        return when {
+            big.isNotEmpty() -> big.take(minOf(limit, 3)).map { it.ref }
+            top != null -> listOf(top.ref) // никого крупного нет — показываем самый заметный аккаунт
+            else -> emptyList()
+        }
+    }
+}
 
 /** Страница исполнителя. */
 data class ArtistPage(
@@ -100,10 +130,22 @@ class MusicSource(
         }
         val svc = service(service)
         val info = wrapErrors { SearchInfo.getInfo(svc, svc.searchQHFactory.fromQuery(q, listOf(filter), "")) }
-        info.relatedItems.filterIsInstance<ChannelInfoItem>()
+        val found = info.relatedItems.filterIsInstance<ChannelInfoItem>()
             .filter { isArtistUrl(service, it.url) && it.name.isNotBlank() }
-            .take(limit)
-            .map { ArtistRef(service, it.url, cleanArtistName(it.name), pickImage(it.thumbnails, targetPx = 240)) }
+            .take(20)
+            .map {
+                ArtistCandidate(
+                    ref = ArtistRef(service, it.url, cleanArtistName(it.name), pickImage(it.thumbnails, targetPx = 240)),
+                    followers = it.subscriberCount.coerceAtLeast(0),
+                    tracks = it.streamCount.coerceAtLeast(0),
+                    verified = it.isVerified,
+                )
+            }
+        when (service) {
+            // YouTube Music и так ищет только официальные страницы исполнителей
+            MusicService.YOUTUBE -> found.take(limit).map { it.ref }
+            MusicService.SOUNDCLOUD -> ArtistFilter.pickReal(found, limit)
+        }
     }
 
     /** Найти исполнителя по имени из трека (для «Перейти к исполнителю»). */
@@ -119,12 +161,7 @@ class MusicSource(
         val svc = service(ref.service)
         val channel = runCatching { ChannelInfo.getInfo(svc, ref.url) }.getOrNull()
         val tracks = when (ref.service) {
-            MusicService.SOUNDCLOUD -> {
-                val tab = channel?.tabs?.firstOrNull { ChannelTabs.TRACKS in it.contentFilters }
-                    ?: throw TrackUnavailableException("Не удалось открыть исполнителя")
-                wrapErrors { ChannelTabInfo.getInfo(svc, tab) }.relatedItems
-                    .filterIsInstance<StreamInfoItem>().take(50).map { toResult(MusicService.SOUNDCLOUD, it) }
-            }
+            MusicService.SOUNDCLOUD -> soundCloudArtistTracks(svc, channel, ref)
             MusicService.YOUTUBE -> {
                 // У YouTube Music популярные песни исполнителя надёжнее всего находятся поиском по его имени.
                 val all = search(MusicService.YOUTUBE, ref.name)
@@ -139,6 +176,39 @@ class MusicSource(
             subscribers = channel?.subscriberCount?.takeIf { it > 0 },
             tracks = tracks,
         )
+    }
+
+    /**
+     * Треки исполнителя на SoundCloud. У больших артистов «Треки» часто пустые — песни лежат в альбомах,
+     * а в некоторых странах лейбл их вовсе скрывает. Тогда ищем его песни по имени (как для YouTube).
+     */
+    private suspend fun soundCloudArtistTracks(svc: StreamingService, channel: ChannelInfo?, ref: ArtistRef): List<SearchResult> {
+        fun tab(filter: String) = channel?.tabs?.firstOrNull { filter in it.contentFilters }
+        val own = tab(ChannelTabs.TRACKS)
+            ?.let { runCatching { ChannelTabInfo.getInfo(svc, it).relatedItems }.getOrNull() }
+            .orEmpty().filterIsInstance<StreamInfoItem>()
+        if (own.isNotEmpty()) return own.take(50).map { toResult(MusicService.SOUNDCLOUD, it) }
+
+        val albums = tab(ChannelTabs.ALBUMS)
+            ?.let { runCatching { ChannelTabInfo.getInfo(svc, it).relatedItems }.getOrNull() }
+            .orEmpty().filterIsInstance<org.schabi.newpipe.extractor.playlist.PlaylistInfoItem>()
+            .filter { it.url.startsWith("https://soundcloud.com/") }
+            .take(4)
+        val fromAlbums = coroutineScope {
+            albums.map { a ->
+                async {
+                    runCatching { org.schabi.newpipe.extractor.playlist.PlaylistInfo.getInfo(svc, a.url).relatedItems }
+                        .getOrNull().orEmpty().filterIsInstance<StreamInfoItem>()
+                }
+            }.awaitAll().flatten()
+        }.distinctBy { it.url }
+        if (fromAlbums.isNotEmpty()) return fromAlbums.take(50).map { toResult(MusicService.SOUNDCLOUD, it) }
+
+        val all = search(MusicService.SOUNDCLOUD, ref.name)
+        val key = norm(ref.name)
+        val named = all.filter { r -> norm(r.title).contains(key) || r.artist?.let { norm(it).contains(key) } == true }
+        if (named.isEmpty() && channel == null) throw TrackUnavailableException("Не удалось открыть исполнителя")
+        return named.ifEmpty { all }
     }
 
     private fun toResult(service: MusicService, it: StreamInfoItem) = SearchResult(

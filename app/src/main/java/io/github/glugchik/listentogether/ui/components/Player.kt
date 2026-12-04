@@ -61,7 +61,15 @@ import io.github.glugchik.listentogether.sources.Artwork
 
 /** Обложка с запасным значком ноты. Картинки — только с разрешённых серверов. */
 @Composable
-fun ArtworkImage(url: String?, loader: ImageLoader, size: Dp?, corner: Dp, modifier: Modifier = Modifier) {
+fun ArtworkImage(
+    url: String?,
+    loader: ImageLoader,
+    size: Dp?,
+    corner: Dp,
+    modifier: Modifier = Modifier,
+    /** Эта песня сейчас играет — поверх обложки прыгают полоски в такт музыке. */
+    nowPlaying: Boolean = false,
+) {
     val safe = Artwork.safe(url)
     val base = (if (size != null) modifier.size(size) else modifier.fillMaxWidth().aspectRatio(1f))
         .clip(RoundedCornerShape(corner))
@@ -84,6 +92,10 @@ fun ArtworkImage(url: String?, loader: ImageLoader, size: Dp?, corner: Dp, modif
                     .fillMaxSize()
                     .graphicsLayer { scaleX = scale; scaleY = scale },
             )
+        }
+        if (nowPlaying) {
+            val np = LocalNowPlaying.current
+            NowPlayingBars(np.levels, np.playing, Modifier.fillMaxSize())
         }
     }
 }
@@ -188,6 +200,9 @@ fun NowPlayingScreen(
     onSeekTo: (Long) -> Unit,
     onNext: () -> Unit,
     onRetry: () -> Unit,
+    /** Вид волны; null — волна выключена. */
+    waveStyle: WaveStyle? = WaveStyle.ZIGZAG,
+    onWaveClick: () -> Unit = {},
 ) {
     BackHandler(onBack = onCollapse)
     val scheme = MaterialTheme.colorScheme
@@ -288,6 +303,22 @@ fun NowPlayingScreen(
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Text("  Загружаем трек…", style = MaterialTheme.typography.bodyMedium)
                 }
+            }
+
+            // Живая волна в такт музыке (цвета — от обложки).
+            // Нажали на волну — выбрать её вид.
+            if (waveStyle != null) {
+                AudioWave(
+                    source = LocalNowPlaying.current.levels,
+                    playing = isPlaying && !loading,
+                    style = waveStyle,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(64.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClickLabel = "Выбрать вид волны", onClick = onWaveClick)
+                        .padding(vertical = 4.dp),
+                )
             }
 
             val duration = track.durationMs

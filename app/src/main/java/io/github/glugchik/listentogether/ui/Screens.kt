@@ -55,6 +55,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import io.github.glugchik.listentogether.ui.components.LocalNowPlaying
+import io.github.glugchik.listentogether.ui.components.NowPlayingInfo
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -111,6 +114,16 @@ private enum class Tab(val title: String, val icon: Int) {
 
 @Composable
 private fun MainScreen(vm: RoomViewModel) {
+    // Что сейчас играет и как громко — для волн в плеере и у песни в любом списке.
+    val active by vm.active.collectAsStateWithLifecycle()
+    val nowPlaying = remember(active?.current, active?.isPlaying) {
+        NowPlayingInfo(active?.current, active?.isPlaying == true, vm.player.audioLevels)
+    }
+    CompositionLocalProvider(LocalNowPlaying provides nowPlaying) { MainScreenContent(vm) }
+}
+
+@Composable
+private fun MainScreenContent(vm: RoomViewModel) {
     val room by vm.client.room.collectAsStateWithLifecycle()
     val state by vm.active.collectAsStateWithLifecycle()
     val connection by vm.client.connection.collectAsStateWithLifecycle()
@@ -127,6 +140,9 @@ private fun MainScreen(vm: RoomViewModel) {
     val artistUi by vm.artist.collectAsStateWithLifecycle()
     val contentScroll = rememberScrollState()
     var lyricsOpen by rememberSaveable { mutableStateOf(false) }
+    val waveEnabled by vm.waveEnabled.collectAsStateWithLifecycle()
+    val waveStyle by vm.waveStyle.collectAsStateWithLifecycle()
+    var wavePicker by remember { mutableStateOf(false) }
     // Открыли/закрыли исполнителя или сменили вкладку — показываем экран с самого верха.
     LaunchedEffect(artistUi?.ref?.name, tab) { contentScroll.scrollTo(0) }
     var addToPlaylist by remember { mutableStateOf<SavedTrack?>(null) }
@@ -257,7 +273,10 @@ private fun MainScreen(vm: RoomViewModel) {
                     onSeekTo = vm::seekTo,
                     onNext = vm::next,
                     onRetry = vm::retryTrack,
+                    waveStyle = if (waveEnabled) waveStyle else null,
+                    onWaveClick = { wavePicker = true },
                 )
+                if (wavePicker) WavePickerDialog(vm, onDismiss = { wavePicker = false })
             }
         }
 
@@ -594,7 +613,7 @@ private fun QueueTab(vm: RoomViewModel, state: RoomState?, inRoom: Boolean, canC
     room.current?.let { cur ->
         Text("Сейчас играет", style = MaterialTheme.typography.titleMedium)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            ArtworkImage(vm.artworkFor(cur.trackId), vm.imageLoader, size = 56.dp, corner = 12.dp)
+            ArtworkImage(vm.artworkFor(cur.trackId), vm.imageLoader, size = 56.dp, corner = 12.dp, nowPlaying = true)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(cur.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
                 Text(
@@ -717,7 +736,7 @@ private fun SearchPanel(vm: RoomViewModel) {
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                ArtworkImage(r.thumbnailUrl, vm.imageLoader, size = 52.dp, corner = 10.dp)
+                ArtworkImage(r.thumbnailUrl, vm.imageLoader, size = 52.dp, corner = 10.dp, nowPlaying = LocalNowPlaying.current.isTrack(r.title, r.artist))
                 Column(
                     Modifier
                         .weight(1f)

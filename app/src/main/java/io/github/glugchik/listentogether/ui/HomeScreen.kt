@@ -151,7 +151,7 @@ fun HomeScreen(
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             r.tracks.forEach { t ->
                 Column(Modifier.width(140.dp).clip(RoundedCornerShape(18.dp)).clickable { vm.playFromResults(r.tracks, t, "Похоже на: ${r.basedOn.take(40)}") }) {
-                    ArtworkImage(t.thumbnailUrl, vm.imageLoader, size = 140.dp, corner = 18.dp)
+                    ArtworkImage(t.thumbnailUrl, vm.imageLoader, size = 140.dp, corner = 18.dp, nowPlaying = io.github.glugchik.listentogether.ui.components.LocalNowPlaying.current.isTrack(t.title, t.artist))
                     Text(t.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                     t.artist?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
@@ -208,7 +208,7 @@ private fun TrackCarousel(vm: RoomViewModel, tracks: List<SavedTrack>, name: Str
         // Нажали — играет эта песня, а дальше следующие из этого же списка.
         tracks.take(show).forEachIndexed { i, t ->
             Column(Modifier.width(size).clip(RoundedCornerShape(18.dp)).clickable { vm.playFromList(tracks, i, name) }) {
-                ArtworkImage(t.artworkUrl ?: vm.artworkFor(t.trackId), vm.imageLoader, size = size, corner = 18.dp)
+                ArtworkImage(t.artworkUrl ?: vm.artworkFor(t.trackId), vm.imageLoader, size = size, corner = 18.dp, nowPlaying = io.github.glugchik.listentogether.ui.components.LocalNowPlaying.current.isTrack(t.trackId))
                 // Названия — только как обычный текст.
                 Text(t.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                 t.artist?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }

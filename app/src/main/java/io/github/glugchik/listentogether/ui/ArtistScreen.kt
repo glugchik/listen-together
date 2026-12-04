@@ -63,18 +63,32 @@ fun ArtistRow(vm: RoomViewModel, artists: List<ArtistRef>, size: Dp = 96.dp) {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 ArtistAvatar(vm, a.avatarUrl, size)
-                // Имена — только как обычный текст.
-                Text(
-                    a.name,
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
+                Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // Имена — только как обычный текст.
+                    Text(
+                        a.name,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (a.verified) VerifiedBadge(14.dp)
+                }
             }
         }
     }
+}
+
+/** Галочка «настоящий артист» (так её показывает сам SoundCloud). */
+@Composable
+private fun VerifiedBadge(size: Dp) {
+    Icon(
+        painterResource(R.drawable.ic_verified),
+        contentDescription = "Подтверждённый артист",
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(horizontal = 3.dp).size(size),
+    )
 }
 
 /** Страница исполнителя: фото, «Слушать», «Перемешать», «Подписаться», популярные треки. */
@@ -126,6 +140,12 @@ fun ArtistScreen(vm: RoomViewModel) {
                 state.ref.service.title,
             ).joinToString(" · ")
             Text(sub, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+            if (state.ref.verified) {
+                Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    VerifiedBadge(16.dp)
+                    Text("Подтверждённый артист", style = MaterialTheme.typography.labelMedium, color = scheme.primary)
+                }
+            }
         }
     }
 
@@ -162,7 +182,7 @@ fun ArtistScreen(vm: RoomViewModel) {
                 ) {
                     Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("${i + 1}", style = MaterialTheme.typography.titleSmall, color = scheme.onSurfaceVariant, modifier = Modifier.width(28.dp), textAlign = TextAlign.Center)
-                        ArtworkImage(r.thumbnailUrl, vm.imageLoader, size = 48.dp, corner = 10.dp)
+                        ArtworkImage(r.thumbnailUrl, vm.imageLoader, size = 48.dp, corner = 10.dp, nowPlaying = io.github.glugchik.listentogether.ui.components.LocalNowPlaying.current.isTrack(r.title, r.artist))
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                             Text(r.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val sub = listOfNotNull(r.artist, r.durationMs?.let(::formatTime)).joinToString(" · ")

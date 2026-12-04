@@ -209,7 +209,7 @@ class Library(initial: LibraryData = LibraryData(), private val persist: (Librar
         fun cleanArtist(a: ArtistRef): ArtistRef? {
             if (a.url.length > MAX_URL || !isArtistUrl(a.service, a.url)) return null
             val name = a.name.trim().take(MAX_TITLE).ifEmpty { return null }
-            return ArtistRef(a.service, a.url, name, a.avatarUrl?.takeIf { it.length <= MAX_URL && Artwork.isAllowed(it) })
+            return ArtistRef(a.service, a.url, name, a.avatarUrl?.takeIf { it.length <= MAX_URL && Artwork.isAllowed(it) }, a.verified)
         }
 
         private fun cleanName(name: String): String? = name.trim().take(MAX_NAME).ifEmpty { null }

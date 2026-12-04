@@ -64,7 +64,25 @@ class SyncPlayer(
         val positionMs: Long = 0,
     )
 
-    private val player: ExoPlayer = ExoPlayer.Builder(context)
+    /** Громкость звучащей музыки — для волн на экране. */
+    val audioLevels = AudioLevels()
+
+    private val player: ExoPlayer = ExoPlayer.Builder(
+        context,
+        // Свой выход звука: как обычный, только по пути считает громкость (без микрофона и разрешений).
+        object : androidx.media3.exoplayer.DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): androidx.media3.exoplayer.audio.AudioSink =
+                androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(androidx.media3.exoplayer.audio.TeeAudioProcessor(audioLevels)))
+                    .build()
+        },
+    )
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(
                 // Встроенные файлы (метроном) и интернет-потоки через OkHttp.

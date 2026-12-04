@@ -178,7 +178,7 @@ private fun SavedTrackRow(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ArtworkImage(track.artworkUrl ?: vm.artworkFor(track.trackId), vm.imageLoader, size = 52.dp, corner = 10.dp)
+            ArtworkImage(track.artworkUrl ?: vm.artworkFor(track.trackId), vm.imageLoader, size = 52.dp, corner = 10.dp, nowPlaying = io.github.glugchik.listentogether.ui.components.LocalNowPlaying.current.isTrack(track.trackId))
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 // Названия и исполнители — только как обычный текст.
                 Text(track.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -402,7 +402,7 @@ fun SettingsDialog(vm: RoomViewModel, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         title = { Text("Настройки") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Качество звука", style = MaterialTheme.typography.titleSmall)
                 listOf(
                     StreamSelector.Quality.HIGH to ("Высокое" to "Opus ~160 кбит/с — лучший звук"),
@@ -436,8 +436,34 @@ fun SettingsDialog(vm: RoomViewModel, onDismiss: () -> Unit) {
                     }
                     Switch(checked = autoplay, onCheckedChange = vm::setAutoplay)
                 }
+                Spacer(Modifier.size(8.dp))
+                WaveSettings(vm)
             }
         },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } },
+    )
+}
+
+/** Свич и выбор вида волны с живыми примерами. */
+@Composable
+fun WaveSettings(vm: RoomViewModel) {
+    val enabled by vm.waveEnabled.collectAsStateWithLifecycle()
+    val style by vm.waveStyle.collectAsStateWithLifecycle()
+    io.github.glugchik.listentogether.ui.components.WaveStylePicker(
+        enabled = enabled,
+        selected = style,
+        onEnabledChange = vm::setWaveEnabled,
+        onSelect = vm::setWaveStyle,
+    )
+}
+
+/** То же самое отдельным окном — открывается нажатием на волну в плеере. */
+@Composable
+fun WavePickerDialog(vm: RoomViewModel, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Вид волны") },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) { WaveSettings(vm) } },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } },
     )
 }
