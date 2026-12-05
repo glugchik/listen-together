@@ -98,6 +98,9 @@ class SyncPlayer(
         )
         .build()
 
+    /** Куда выводить звук (null — как решит Android). */
+    fun setOutputDevice(device: android.media.AudioDeviceInfo?) = player.setPreferredAudioDevice(device)
+
     /** Сам плеер — для уведомления и кнопок на экране блокировки (через RoomControlledPlayer). */
     val exoPlayer: Player get() = player
 

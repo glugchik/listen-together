@@ -157,6 +157,9 @@ private fun MainScreenContent(vm: RoomViewModel) {
     val waveEnabled by vm.waveEnabled.collectAsStateWithLifecycle()
     val waveStyle by vm.waveStyle.collectAsStateWithLifecycle()
     var wavePicker by remember { mutableStateOf(false) }
+    val outputs by vm.outputDevices.collectAsStateWithLifecycle()
+    val selectedOutput by vm.selectedOutput.collectAsStateWithLifecycle()
+    var outputPicker by remember { mutableStateOf(false) }
     // Открыли/закрыли исполнителя или сменили вкладку — показываем экран с самого верха.
     LaunchedEffect(artistUi?.ref?.name, tab) { contentScroll.scrollTo(0) }
     var addToPlaylist by remember { mutableStateOf<SavedTrack?>(null) }
@@ -289,7 +292,10 @@ private fun MainScreenContent(vm: RoomViewModel) {
                     onRetry = vm::retryTrack,
                     waveStyle = if (waveEnabled) waveStyle else null,
                     onWaveClick = { wavePicker = true },
+                    output = outputs.firstOrNull { it.id == selectedOutput } ?: io.github.glugchik.listentogether.player.OutputDevices.automatic(outputs),
+                    onOpenOutputs = { outputPicker = true },
                 )
+                if (outputPicker) OutputPickerSheet(vm, onDismiss = { outputPicker = false })
                 if (wavePicker) WavePickerDialog(vm, onDismiss = { wavePicker = false })
             }
         }

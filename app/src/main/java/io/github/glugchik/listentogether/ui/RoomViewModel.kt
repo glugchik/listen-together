@@ -432,6 +432,12 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     val autoplay = session.autoplay
     fun setAutoplay(on: Boolean) = session.setAutoplay(on)
 
+    // ---------- Где играет музыка ----------
+    val outputDevices = session.outputs.devices
+    val selectedOutput = session.outputs.selectedId
+    fun currentOutput() = session.outputs.current()
+    fun selectOutput(id: Int?) = session.outputs.select(id)
+
     // ---------- Новая версия ----------
     val update = session.update
     fun dismissUpdate() = session.dismissUpdate()

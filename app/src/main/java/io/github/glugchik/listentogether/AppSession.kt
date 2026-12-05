@@ -234,6 +234,19 @@ class AppSession(private val app: Application) {
         artistLoop = loop.copy(contextId = local.contextId)
     }
 
+    /** Где играет музыка: телефон, наушники, колонка. */
+    val outputs by lazy { io.github.glugchik.listentogether.player.AudioOutputs(app) { player.setOutputDevice(it) } }
+
+    /**
+     * Выдернули наушники / отключилась колонка — одному ставим паузу, чтобы музыка не заиграла из динамика.
+     * В комнате не трогаем: пауза остановила бы музыку у всех.
+     */
+    private val noisyReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: android.content.Intent) {
+            if (intent.action == android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY && !inRoom && local.state.value?.isPlaying == true) pause()
+        }
+    }
+
     /** Мы сейчас в комнате? */
     val inRoom: Boolean get() = client.room.value != null
 
@@ -275,6 +288,13 @@ class AppSession(private val app: Application) {
         combine(client.room, local.state) { room, mine -> room != null || mine?.current != null }
 
     init {
+        // Системное сообщение «звук пойдёт в динамик» (наушники отключились) — без разрешений.
+        androidx.core.content.ContextCompat.registerReceiver(
+            app,
+            noisyReceiver,
+            android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         // Запоминаем код комнаты, чтобы быстро вернуться.
         scope.launch {
             client.room.collect { r -> r?.code?.let { prefs.edit().putString("code", it).apply() } }

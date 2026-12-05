@@ -237,6 +237,9 @@ fun NowPlayingScreen(
     /** Вид волны; null — волна выключена. */
     waveStyle: WaveStyle? = WaveStyle.ZIGZAG,
     onWaveClick: () -> Unit = {},
+    /** Где сейчас играет звук (телефон, наушники, колонка). */
+    output: io.github.glugchik.listentogether.player.OutputDevice? = null,
+    onOpenOutputs: () -> Unit = {},
 ) {
     BackHandler(onBack = onCollapse)
     val scheme = MaterialTheme.colorScheme
@@ -283,7 +286,18 @@ fun NowPlayingScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.width(48.dp))
+                // Где играет музыка (справа вверху): значок телефона, наушников или Bluetooth. Нажмите — выбрать.
+                if (output != null) {
+                    IconButton(onClick = onOpenOutputs) {
+                        Icon(
+                            painterResource(outputIcon(output.kind)),
+                            contentDescription = "Где играет: ${output.name}",
+                            tint = if (output.kind == io.github.glugchik.listentogether.player.OutputKind.PHONE) scheme.onSurfaceVariant else scheme.primary,
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.width(48.dp))
+                }
             }
 
             Spacer(Modifier.weight(0.6f))
@@ -531,4 +545,12 @@ private fun PlayButton(isPlaying: Boolean, enabled: Boolean, onClick: () -> Unit
             )
         }
     }
+}
+
+/** Значок устройства вывода звука. */
+fun outputIcon(kind: io.github.glugchik.listentogether.player.OutputKind): Int = when (kind) {
+    io.github.glugchik.listentogether.player.OutputKind.PHONE -> R.drawable.ic_phone_android
+    io.github.glugchik.listentogether.player.OutputKind.BLUETOOTH -> R.drawable.ic_bluetooth
+    io.github.glugchik.listentogether.player.OutputKind.WIRED -> R.drawable.ic_headphones
+    io.github.glugchik.listentogether.player.OutputKind.USB -> R.drawable.ic_usb
 }
