@@ -737,6 +737,34 @@ private fun SearchPanel(vm: RoomViewModel) {
         keyboardActions = KeyboardActions(onSearch = { vm.runSearch(); focus.clearFocus() }),
         modifier = Modifier.fillMaxWidth(),
     )
+    // Пустая строка поиска — показываем недавние запросы (вместо старых результатов).
+    val recent by vm.recentSearches.collectAsStateWithLifecycle()
+    if (search.query.isBlank() && !search.loading) {
+        if (recent.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Недавние", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = vm::clearRecentSearches) { Text("Очистить") }
+            }
+            recent.forEach { q ->
+                Surface(
+                    onClick = { vm.quickSearch(q); focus.clearFocus() },
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(Modifier.padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.ic_history), null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                        // Только как обычный текст.
+                        Text(q, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+                        IconButton(onClick = { vm.removeRecentSearch(q) }) {
+                            Icon(painterResource(R.drawable.ic_close), "Убрать из недавних", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     search.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     if (search.artists.isNotEmpty() && !search.loading) {
         Text("Исполнители", style = MaterialTheme.typography.titleMedium)

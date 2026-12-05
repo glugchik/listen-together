@@ -119,6 +119,43 @@ class AppSession(private val app: Application) {
         prefs.edit().putString("wave_style", name.take(32)).apply()
     }
 
+    // ---------- Новая версия на GitHub (только сообщаем, ничего не скачиваем) ----------
+
+    private val updates = io.github.glugchik.listentogether.sources.UpdateChecker(http)
+    private val _update = MutableStateFlow(savedUpdate())
+    val update = _update.asStateFlow()
+
+    /** Найденная раньше версия (чтобы баннер не пропадал после перезапуска), если она ещё не установлена и не скрыта. */
+    private fun savedUpdate(): io.github.glugchik.listentogether.sources.UpdateInfo? {
+        val v = prefs.getString("update_version", null) ?: return null
+        val url = prefs.getString("update_url", null) ?: return null
+        if (v == prefs.getString("update_dismissed", null)) return null
+        if (!io.github.glugchik.listentogether.sources.UpdateChecker.isNewer(v, BuildConfig.VERSION_NAME)) return null
+        if (!url.startsWith(io.github.glugchik.listentogether.sources.UpdateChecker.RELEASES_PAGE_PREFIX)) return null
+        return io.github.glugchik.listentogether.sources.UpdateInfo(v, url)
+    }
+
+    /** Не чаще раза в ~20 часов. В тестовой сборке не проверяем: у неё своя версия, обновляется она не через релизы. */
+    fun checkForUpdates() {
+        if (BuildConfig.DEBUG) return
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("update_checked_at", 0) < UPDATE_INTERVAL_MS) return
+        scope.launch {
+            val found = updates.check(BuildConfig.VERSION_NAME)
+            prefs.edit().putLong("update_checked_at", now).apply()
+            if (found != null) {
+                prefs.edit().putString("update_version", found.version).putString("update_url", found.pageUrl).apply()
+                if (found.version != prefs.getString("update_dismissed", null)) _update.value = found
+            }
+        }
+    }
+
+    /** «Позже»: эту версию больше не предлагаем (следующую — предложим). */
+    fun dismissUpdate() {
+        _update.value?.let { prefs.edit().putString("update_dismissed", it.version).apply() }
+        _update.value = null
+    }
+
     /** Автопродолжение: когда своя очередь кончилась, включать похожие треки (как в стримингах). */
     private val _autoplay = MutableStateFlow(prefs.getBoolean("autoplay", true))
     val autoplay = _autoplay.asStateFlow()
@@ -432,6 +469,7 @@ class AppSession(private val app: Application) {
         const val ROOM_BATCH = 15
         /** Сколько похожих треков ставить при автопродолжении. */
         const val AUTOPLAY_COUNT = 10
+        private const val UPDATE_INTERVAL_MS = 20L * 60 * 60 * 1000
         private const val MAX_ARTIST_LOOP = 60
         private const val ARTIST_ROUND = 20
     }

@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
@@ -320,19 +321,19 @@ fun NowPlayingScreen(
                 }
             }
 
-            // Ряд «таблеток»: нравится, в плейлист, слушать вместе.
+            // Ряд действий: все пять помещаются на экране, без прокрутки вбок.
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionPill(
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                ActionIcon(
                     icon = if (isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
-                    text = if (isFavorite) "В любимых" else "Нравится",
+                    label = if (isFavorite) "В любимых" else "Нравится",
                     active = isFavorite,
                     onClick = onToggleFavorite,
                 )
-                ActionPill(R.drawable.ic_lyrics, "Текст", active = false, onClick = onOpenLyrics)
-                ActionPill(R.drawable.ic_queue_music, "Очередь", active = false, onClick = onOpenQueue)
-                ActionPill(R.drawable.ic_playlist_add, "Плейлист", active = false, onClick = onAddToPlaylist)
-                ActionPill(R.drawable.ic_people, if (roomCode != null) roomCode else "Вместе", active = roomCode != null, onClick = onOpenTogether)
+                ActionIcon(R.drawable.ic_lyrics, "Текст", active = false, onClick = onOpenLyrics)
+                ActionIcon(R.drawable.ic_queue_music, "Очередь", active = false, onClick = onOpenQueue)
+                ActionIcon(R.drawable.ic_playlist_add, "Плейлист", active = false, onClick = onAddToPlaylist)
+                ActionIcon(R.drawable.ic_people, roomCode ?: "Вместе", active = roomCode != null, onClick = onOpenTogether)
             }
 
             Spacer(Modifier.height(12.dp))
@@ -445,18 +446,38 @@ fun NowPlayingScreen(
 }
 
 /** «Таблетка» действия под названием трека. */
+/** Кнопка-кружок с подписью под ним (для ряда действий в плеере). Включённая — залита цветом. */
 @Composable
-private fun ActionPill(icon: Int, text: String, active: Boolean, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(50),
-        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+private fun ActionIcon(icon: Int, label: String, active: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .width(64.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClickLabel = label) {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(vertical = 4.dp),
     ) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(18.dp))
-            Text("  $text", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        Surface(
+            shape = CircleShape,
+            color = if (active) scheme.primary else scheme.surfaceContainerHigh,
+            contentColor = if (active) scheme.onPrimary else scheme.onSurface,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) { Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(22.dp)) }
         }
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) scheme.primary else scheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp),
+        )
     }
 }
 

@@ -96,6 +96,8 @@ fun HomeScreen(
         }
     }
 
+    UpdateBanner(vm)
+
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         MOODS.forEach { (label, query) ->
             Surface(
@@ -288,5 +290,35 @@ private fun plural(n: Int, one: String, few: String, many: String): String {
         m10 == 1 && m100 != 11 -> one
         m10 in 2..4 && m100 !in 12..14 -> few
         else -> many
+    }
+}
+
+/**
+ * «Вышла новая версия»: кнопка только открывает страницу релиза на GitHub в браузере.
+ * Скачать и установить файл человек решает сам.
+ */
+@Composable
+private fun UpdateBanner(vm: RoomViewModel) {
+    val update by vm.update.collectAsStateWithLifecycle()
+    val info = update ?: return
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Surface(color = MaterialTheme.colorScheme.tertiaryContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Вышла Unison ${info.version}", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                Text(
+                    "Скачайте и поставьте поверх — библиотека сохранится",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+            }
+            androidx.compose.material3.TextButton(onClick = {
+                // адрес уже проверен: только страница релизов нашего репозитория
+                runCatching {
+                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(info.pageUrl)))
+                }
+            }) { Text("Обновить") }
+            androidx.compose.material3.IconButton(onClick = vm::dismissUpdate) { Icon(painterResource(R.drawable.ic_close), "Позже") }
+        }
     }
 }

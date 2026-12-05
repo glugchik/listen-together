@@ -116,8 +116,25 @@ class SyncPlayer(
             override fun onPlayerError(error: PlaybackException) {
                 val itemId = loadedItemId ?: return
                 _loadError.value = LoadError(itemId, "Не удалось воспроизвести трек")
+                // YouTube иногда отвечает 403 на ссылку звука посреди песни — новая ссылка обычно помогает.
+                // Повторяем сами один раз на песню; если и это не помогло — человек увидит ошибку и кнопку «Повторить».
+                if (isExpiredLink(error) && autoRetried.add(itemId)) retry()
             }
         })
+    }
+
+    /** Песни, для которых уже был автоповтор (чтобы не повторять бесконечно). */
+    private val autoRetried = java.util.Collections.newSetFromMap(object : java.util.LinkedHashMap<String, Boolean>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > 50
+    })
+
+    private fun isExpiredLink(error: PlaybackException): Boolean {
+        var e: Throwable? = error
+        while (e != null) {
+            if (e is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) return e.responseCode == 403 || e.responseCode == 410
+            e = e.cause
+        }
+        return false
     }
 
     /** Повторить загрузку текущего трека (например, после ошибки сети). */

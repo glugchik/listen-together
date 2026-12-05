@@ -158,6 +158,7 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        session.checkForUpdates()
         viewModelScope.launch {
             client.events.collect { e ->
                 _message.value = when (e) {
@@ -273,9 +274,22 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         runSearch()
     }
 
+    // Недавние поиски: последние запросы, только на этом телефоне.
+    private val _recentSearches = MutableStateFlow(RecentSearches.decode(prefs.getString("recent_searches", null)))
+    val recentSearches = _recentSearches.asStateFlow()
+
+    private fun saveRecent(list: List<String>) {
+        _recentSearches.value = list
+        prefs.edit().putString("recent_searches", RecentSearches.encode(list)).apply()
+    }
+
+    fun removeRecentSearch(q: String) = saveRecent(_recentSearches.value - q)
+    fun clearRecentSearches() = saveRecent(emptyList())
+
     fun runSearch() {
         val s = _search.value
         if (s.query.isBlank()) return
+        saveRecent(RecentSearches.add(_recentSearches.value, s.query))
         searchJob?.cancel()
         _search.value = s.copy(loading = true, error = null)
         searchJob = viewModelScope.launch {
@@ -417,6 +431,10 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
 
     val autoplay = session.autoplay
     fun setAutoplay(on: Boolean) = session.setAutoplay(on)
+
+    // ---------- Новая версия ----------
+    val update = session.update
+    fun dismissUpdate() = session.dismissUpdate()
 
     // ---------- Волна в плеере ----------
     val waveEnabled = session.waveEnabled
