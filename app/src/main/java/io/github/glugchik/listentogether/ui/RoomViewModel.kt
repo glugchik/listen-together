@@ -202,6 +202,33 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
 
     fun leave() = client.leave()
 
+    // ---------- Приглашение по ссылке ----------
+
+    /** Код из ссылки-приглашения: форма «Вместе» подставит его (например, если не хватает ника или пароля). */
+    private val _inviteCode = MutableStateFlow<String?>(null)
+    val inviteCode = _inviteCode.asStateFlow()
+
+    /** Каждый раз, когда нужно показать вкладку «Вместе» (открыли приглашение). */
+    private val _openTogether = MutableStateFlow(0)
+    val openTogether = _openTogether.asStateFlow()
+
+    /** Открыли ссылку-приглашение: ник уже знаем — сразу входим, иначе просим ввести ник. */
+    fun openInvite(code: String) {
+        if (!Validation.isValidCode(code)) return
+        _openTogether.value++
+        val room = client.room.value
+        if (room?.code == code) { toast("Вы уже в этой комнате"); return }
+        if (room != null) client.leave()
+        _inviteCode.value = code
+        prefs.edit().putString("code", code).apply()
+        val nick = savedNick
+        if (Validation.isValidNick(nick)) {
+            join(savedServer, code, nick, "")
+        } else {
+            _message.value = "Введите ник, чтобы войти в комнату $code"
+        }
+    }
+
     fun cancelConnect() {
         session.cancelTransfer()
         client.cancel()
@@ -215,7 +242,8 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- Поиск ----------
 
     data class SearchUi(
-        val service: MusicService = MusicService.YOUTUBE,
+        /** null — искать везде (YouTube Music и SoundCloud вместе). */
+        val service: MusicService? = null,
         val query: String = "",
         val loading: Boolean = false,
         val results: List<SearchResult> = emptyList(),
@@ -230,7 +258,7 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     val search = _search.asStateFlow()
     private var searchJob: Job? = null
 
-    fun setSearchService(service: MusicService) {
+    fun setSearchService(service: MusicService?) {
         _search.value = _search.value.copy(service = service, results = emptyList(), error = null)
         if (_search.value.query.isNotBlank()) runSearch()
     }
@@ -252,15 +280,39 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         _search.value = s.copy(loading = true, error = null)
         searchJob = viewModelScope.launch {
             // Исполнителей ищем параллельно с песнями; если не нашлись — просто не показываем.
-            val artistsJob = async { runCatching { music.searchArtists(s.service, s.query, limit = 6) }.getOrDefault(emptyList()) }
-            val result = runCatching { music.search(s.service, s.query) }
-            result.exceptionOrNull()?.let { if (BuildConfig.DEBUG) android.util.Log.w("Search", "search failed", it) }
+            val services = s.service?.let { listOf(it) } ?: MusicService.entries
+            val artistJobs = services.associateWith { svc -> async { runCatching { music.searchArtists(svc, s.query, limit = 6) }.getOrDefault(emptyList()) } }
+            val songJobs = services.associateWith { svc -> async { runCatching { music.search(svc, s.query) } } }
+            val songs = songJobs.mapValues { it.value.await() }
+            songs.values.mapNotNull { it.exceptionOrNull() }.forEach { if (BuildConfig.DEBUG) android.util.Log.w("Search", "search failed", it) }
+            val artists = artistJobs.mapValues { it.value.await() }
+            // Везде: если одно место не ответило — показываем то, что нашлось в другом.
+            val result: Result<List<SearchResult>> = if (s.service != null) {
+                songs.getValue(s.service)
+            } else if (songs.values.all { it.isFailure }) {
+                songs.values.first()
+            } else {
+                Result.success(
+                    io.github.glugchik.listentogether.sources.SearchMerge.songs(
+                        songs[MusicService.YOUTUBE]?.getOrNull().orEmpty(),
+                        songs[MusicService.SOUNDCLOUD]?.getOrNull().orEmpty(),
+                    ),
+                )
+            }
+            val foundArtists = if (s.service != null) {
+                artists.getValue(s.service)
+            } else {
+                io.github.glugchik.listentogether.sources.SearchMerge.artists(
+                    artists[MusicService.YOUTUBE].orEmpty().take(3),
+                    artists[MusicService.SOUNDCLOUD].orEmpty().take(3),
+                )
+            }
             _search.value = _search.value.copy(
                 loading = false,
                 results = result.getOrDefault(emptyList()),
                 error = result.exceptionOrNull()?.let { (it as? TrackUnavailableException)?.userMessage ?: "Поиск не удался" }
                     ?: if (result.getOrNull()?.isEmpty() == true) "Ничего не найдено" else null,
-                artists = artistsJob.await(),
+                artists = foundArtists,
             )
         }
     }
@@ -490,6 +542,7 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     fun seekTo(positionMs: Long) = session.seekTo(positionMs)
     fun next() = session.next()
     fun previous() = session.previous()
+    fun previousTrack() = session.previousTrack()
     fun toggleShuffle() = session.toggleShuffle()
     fun cycleRepeat() = session.cycleRepeat()
 

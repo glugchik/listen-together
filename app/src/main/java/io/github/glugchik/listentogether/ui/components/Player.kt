@@ -43,6 +43,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -117,13 +120,39 @@ fun MiniPlayer(
     onNext: () -> Unit,
     onExpand: () -> Unit,
     modifier: Modifier = Modifier,
+    onPrevious: () -> Unit = {},
 ) {
+    // Жесты как в стримингах: вверх — открыть плеер, влево — следующая, вправо — предыдущая.
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val swipePx = with(density) { 72.dp.toPx() }
+    val upPx = with(density) { 40.dp.toPx() }
+    var dx by remember { mutableStateOf(0f) }
+    var dy by remember { mutableStateOf(0f) }
+    val shownDx by animateFloatAsState(dx, label = "miniSwipe")
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(20.dp),
         tonalElevation = 3.dp,
         modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer { translationX = shownDx * 0.6f; alpha = 1f - (kotlin.math.abs(shownDx) / (swipePx * 4)).coerceIn(0f, 0.4f) }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { dx = 0f; dy = 0f },
+                    onDrag = { change, amount -> change.consume(); dx += amount.x; dy += amount.y },
+                    onDragEnd = {
+                        val horizontal = kotlin.math.abs(dx) > kotlin.math.abs(dy)
+                        when {
+                            !horizontal && dy < -upPx -> onExpand()
+                            horizontal && dx < -swipePx -> { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); onNext() }
+                            horizontal && dx > swipePx -> { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); onPrevious() }
+                        }
+                        dx = 0f; dy = 0f
+                    },
+                    onDragCancel = { dx = 0f; dy = 0f },
+                )
+            }
             .clickable(onClick = onExpand),
     ) {
         Column {
@@ -209,8 +238,21 @@ fun NowPlayingScreen(
     val scheme = MaterialTheme.colorScheme
     var dragFraction by remember { mutableStateOf<Float?>(null) }
 
+    // Потянуть вниз за обложку или верх экрана — свернуть плеер (экран при этом слегка тускнеет).
+    val collapsePx = with(androidx.compose.ui.platform.LocalDensity.current) { 120.dp.toPx() }
+    var pull by remember { mutableStateOf(0f) }
+    val collapseDrag = Modifier.pointerInput(Unit) {
+        detectVerticalDragGestures(
+            onDragStart = { pull = 0f },
+            onVerticalDrag = { change, d -> change.consume(); pull = (pull + d).coerceAtLeast(0f) },
+            onDragEnd = { if (pull > collapsePx) onCollapse(); pull = 0f },
+            onDragCancel = { pull = 0f },
+        )
+    }
+
     Box(
         Modifier
+            .graphicsLayer { alpha = 1f - (pull / (collapsePx * 3)).coerceIn(0f, 0.35f) }
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(scheme.primaryContainer, scheme.background, scheme.background))),
     ) {
@@ -220,7 +262,7 @@ fun NowPlayingScreen(
                 .padding(horizontal = 24.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(collapseDrag, verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onCollapse) {
                     Icon(painterResource(R.drawable.ic_expand_more), contentDescription = "Свернуть")
                 }
@@ -250,6 +292,7 @@ fun NowPlayingScreen(
                 size = null,
                 corner = 28.dp,
                 modifier = Modifier
+                    .then(collapseDrag)
                     .graphicsLayer { scaleX = artScale; scaleY = artScale }
                     .shadow(24.dp, RoundedCornerShape(28.dp)),
             )

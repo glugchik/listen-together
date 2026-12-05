@@ -5,6 +5,7 @@
  * Сервер НЕ передаёт аудио и НЕ делает исходящих запросов — только пересылает команды и состояние.
  */
 import { createServer, type IncomingMessage } from 'node:http';
+import { assetLinksJson, INVITE_HEADERS, inviteCodeFromPath, invitePage } from './invite.js';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import { DEFAULT_LIMITS, type Limits } from './config.js';
@@ -91,6 +92,16 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     // Проверка настройки прокси: сколько адресов в X-Forwarded-For (сами адреса не показываем).
     if (req.url === '/proxy-check' && options.trustProxy) {
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ forwardedFor: forwardedEntries(req).length }));
+      return;
+    }
+    // Приглашение в комнату и файл для Android App Links (только GET, ничего не запрашиваем у других сайтов).
+    if (req.method === 'GET' && req.url === '/.well-known/assetlinks.json') {
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'public, max-age=3600' }).end(assetLinksJson());
+      return;
+    }
+    const inviteCode = req.method === 'GET' ? inviteCodeFromPath(req.url) : null;
+    if (inviteCode) {
+      res.writeHead(200, INVITE_HEADERS).end(invitePage(inviteCode));
       return;
     }
     res.writeHead(404).end();

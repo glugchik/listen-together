@@ -34,7 +34,22 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- «Поделиться → Listen Together» из YouTube, YouTube Music, SoundCloud.
+            <!-- Ссылка-приглашение в комнату https://<сервер>/join/<КОД>: Android проверяет по
+                 /.well-known/assetlinks.json на сервере, что ссылку можно открывать в нашем приложении. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="listen-together-ywnb.onrender.com" android:pathPrefix="/join/" />
+            </intent-filter>
+            <!-- Кнопка «Открыть в Unison» на странице приглашения. Код строго проверяется в InviteLinks. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="unison" android:host="join" />
+            </intent-filter>
+            <!-- «Поделиться → Unison» из YouTube, YouTube Music, SoundCloud.
                  Принимаем только текст; ссылка строго проверяется в ShareLinks. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

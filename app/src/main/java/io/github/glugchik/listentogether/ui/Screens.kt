@@ -12,6 +12,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.platform.LocalContext
 import io.github.glugchik.listentogether.room.MemberView
 import io.github.glugchik.listentogether.ui.components.QueueList
@@ -40,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -141,6 +144,15 @@ private fun MainScreenContent(vm: RoomViewModel) {
     val contentScroll = rememberScrollState()
     var lyricsOpen by rememberSaveable { mutableStateOf(false) }
     var queueOpen by rememberSaveable { mutableStateOf(false) }
+    // Открыли ссылку-приглашение — показываем вкладку «Вместе».
+    val openTogether by vm.openTogether.collectAsStateWithLifecycle()
+    LaunchedEffect(openTogether) {
+        if (openTogether > 0) {
+            expanded = false; queueOpen = false; lyricsOpen = false
+            vm.closeArtist()
+            tab = Tab.TOGETHER
+        }
+    }
     val waveEnabled by vm.waveEnabled.collectAsStateWithLifecycle()
     val waveStyle by vm.waveStyle.collectAsStateWithLifecycle()
     var wavePicker by remember { mutableStateOf(false) }
@@ -173,6 +185,7 @@ private fun MainScreenContent(vm: RoomViewModel) {
                             onNext = vm::next,
                             onExpand = { expanded = true },
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            onPrevious = vm::previousTrack,
                         )
                     }
                     FloatingNavBar(
@@ -398,6 +411,8 @@ private fun TogetherForm(vm: RoomViewModel, busy: Boolean) {
     var nick by rememberSaveable { mutableStateOf(vm.savedNick) }
     var code by rememberSaveable { mutableStateOf(vm.savedCode) }
     var password by rememberSaveable { mutableStateOf("") }
+    val invite by vm.inviteCode.collectAsStateWithLifecycle()
+    LaunchedEffect(invite) { invite?.let { code = it } } // открыли ссылку-приглашение — код уже подставлен
 
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(20.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -448,10 +463,25 @@ private fun TogetherForm(vm: RoomViewModel, busy: Boolean) {
                 }
             }
             if (busy) {
+                // Бесплатный сервер засыпает без дела — первое подключение может занять до минуты.
+                var waited by remember { mutableIntStateOf(0) }
+                LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(1000); waited++ } }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Text("Подключение…", Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        Text(if (waited < 4) "Подключение…" else "Будим сервер…")
+                        if (waited >= 4) {
+                            Text(
+                                "Он засыпает, когда никто не слушает. Обычно до минуты · ${waited} с",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     TextButton(onClick = vm::cancelConnect) { Text("Отмена") }
+                }
+                if (waited >= 4) {
+                    LinearProgressIndicator(progress = { (waited / 60f).coerceAtMost(0.95f) }, modifier = Modifier.fillMaxWidth())
                 }
             }
         }
@@ -475,9 +505,12 @@ private fun RoomHeader(vm: RoomViewModel, room: RoomState, connection: RoomClien
         IconButton(onClick = {
             val send = Intent(Intent.ACTION_SEND)
                 .setType("text/plain")
-                .putExtra(Intent.EXTRA_TEXT, "Заходи слушать музыку вместе! Код комнаты: ${room.code}")
-            context.startActivity(Intent.createChooser(send, "Поделиться кодом"))
-        }) { Icon(painterResource(R.drawable.ic_share), "Поделиться кодом") }
+                .putExtra(
+                    Intent.EXTRA_TEXT,
+                    "Заходи слушать музыку вместе в Unison!\n${io.github.glugchik.listentogether.room.InviteLinks.linkFor(room.code)}\nКод комнаты: ${room.code}",
+                )
+            context.startActivity(Intent.createChooser(send, "Пригласить в комнату"))
+        }) { Icon(painterResource(R.drawable.ic_share), "Пригласить в комнату") }
         IconButton(onClick = vm::leave) { Icon(painterResource(R.drawable.ic_logout), "Выйти из комнаты") }
     }
     if (connection == RoomClient.Connection.RECONNECTING) {
@@ -639,12 +672,13 @@ private fun SearchPanel(vm: RoomViewModel) {
     val search by vm.search.collectAsStateWithLifecycle()
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     Text("Найти музыку", style = MaterialTheme.typography.titleMedium)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        MusicService.entries.forEach { svc ->
+    // По умолчанию ищем везде; YouTube Music / SoundCloud — фильтр, если нужно одно место.
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        (listOf<MusicService?>(null) + MusicService.entries).forEach { svc ->
             FilterChip(
                 selected = search.service == svc,
                 onClick = { vm.setSearchService(svc) },
-                label = { Text(svc.title) },
+                label = { Text(svc?.title ?: "Везде") },
             )
         }
     }
@@ -686,7 +720,9 @@ private fun SearchPanel(vm: RoomViewModel) {
                         .padding(horizontal = 12.dp),
                 ) {
                     Text(r.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    val sub = listOfNotNull(r.artist, r.durationMs?.let(::formatTime)).joinToString(" · ")
+                    // При поиске «Везде» видно, откуда песня.
+                    val source = if (search.service == null) (if (r.service == MusicService.YOUTUBE) "YouTube" else "SoundCloud") else null
+                    val sub = listOfNotNull(r.artist, r.durationMs?.let(::formatTime), source).joinToString(" · ")
                     if (sub.isNotEmpty()) {
                         Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }

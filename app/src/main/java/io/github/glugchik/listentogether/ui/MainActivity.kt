@@ -57,5 +57,9 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             viewModel.handleShare(intent.getStringExtra(Intent.EXTRA_TEXT))
         }
+        // Ссылка-приглашение в комнату: берём только код, ссылка строго проверяется в InviteLinks.
+        if (intent?.action == Intent.ACTION_VIEW) {
+            io.github.glugchik.listentogether.room.InviteLinks.parse(intent.dataString)?.let(viewModel::openInvite)
+        }
     }
 }

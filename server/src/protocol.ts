@@ -20,6 +20,9 @@ export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 export const ROOM_CODE_LENGTH = 6;
 const ROOM_CODE_RE = new RegExp(`^[${ROOM_CODE_ALPHABET}]{${ROOM_CODE_LENGTH}}$`);
 
+/** Строка — правильный код комнаты (6 символов из алфавита). */
+export const isRoomCode = (s: string): boolean => ROOM_CODE_RE.test(s);
+
 /** Управляющие символы и символы смены направления текста (ими можно подделать отображение). */
 const FORBIDDEN_CHARS_RE = /[\u0000-\u001F\u007F-\u009F‎‏‪-‮⁦-⁩]/;
 

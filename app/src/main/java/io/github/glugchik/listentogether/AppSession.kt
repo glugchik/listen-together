@@ -316,6 +316,11 @@ class AppSession(private val app: Application) {
         if (inRoom) client.seek(0) else local.previous(player.exoPlayer.currentPosition)
     }
 
+    /** Смахнули мини-плеер вправо — сразу предыдущая песня (без «сначала в начало»). */
+    fun previousTrack() {
+        if (inRoom) client.seek(0) else local.previous(0)
+    }
+
     fun toggleShuffle() = local.toggleShuffle()
     fun cycleRepeat() = local.cycleRepeat()
 
