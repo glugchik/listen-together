@@ -169,6 +169,9 @@ fun MiniPlayer(
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
                 }
+                IconButton(onClick = onPrevious) {
+                    Icon(painterResource(R.drawable.ic_skip_previous), contentDescription = "Предыдущий трек")
+                }
                 IconButton(onClick = onTogglePlay) {
                     Icon(
                         painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),

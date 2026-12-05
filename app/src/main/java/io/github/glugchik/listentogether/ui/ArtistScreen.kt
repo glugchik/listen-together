@@ -161,11 +161,36 @@ fun ArtistScreen(vm: RoomViewModel) {
                     Text(if (following) "Вы подписаны" else "Подписаться")
                 }
                 Spacer(Modifier.weight(1f))
-                Surface(onClick = { vm.playArtist(shuffle = true) }, shape = CircleShape, color = scheme.surfaceContainerHigh, modifier = Modifier.size(52.dp)) {
-                    Box(contentAlignment = Alignment.Center) { Icon(painterResource(R.drawable.ic_shuffle), "Перемешать") }
+                // Уже играет этот исполнитель — кнопки управляют им (пауза, перемешивание), а не запускают заново.
+                val active by vm.active.collectAsStateWithLifecycle()
+                val extras by vm.extras.collectAsStateWithLifecycle()
+                val inRoom = vm.client.room.collectAsStateWithLifecycle().value != null
+                val thisArtistPlaying = !inRoom && active?.current != null && extras.contextName == state.ref.name
+                val isPlaying = thisArtistPlaying && active?.isPlaying == true
+                val shuffleOn = thisArtistPlaying && extras.shuffle
+                Surface(
+                    onClick = { if (thisArtistPlaying) vm.toggleShuffle() else vm.playArtist(shuffle = true) },
+                    shape = CircleShape,
+                    color = if (shuffleOn) scheme.secondaryContainer else scheme.surfaceContainerHigh,
+                    contentColor = if (shuffleOn) scheme.primary else scheme.onSurface,
+                    modifier = Modifier.size(52.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) { Icon(painterResource(R.drawable.ic_shuffle), if (shuffleOn) "Перемешивание включено" else "Перемешать") }
                 }
-                Surface(onClick = { vm.playArtist(shuffle = false) }, shape = CircleShape, color = scheme.primary, contentColor = scheme.onPrimary, modifier = Modifier.size(60.dp)) {
-                    Box(contentAlignment = Alignment.Center) { Icon(painterResource(R.drawable.ic_play), "Слушать", Modifier.size(32.dp)) }
+                Surface(
+                    onClick = { if (thisArtistPlaying) vm.togglePlay() else vm.playArtist(shuffle = false) },
+                    shape = CircleShape,
+                    color = scheme.primary,
+                    contentColor = scheme.onPrimary,
+                    modifier = Modifier.size(60.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
+                            if (isPlaying) "Пауза" else "Слушать",
+                            Modifier.size(32.dp),
+                        )
+                    }
                 }
             }
 
