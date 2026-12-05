@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -501,21 +502,59 @@ private fun RoomHeader(vm: RoomViewModel, room: RoomState, connection: RoomClien
                 }
             }
         }
-        // Поделиться кодом через любой мессенджер (стандартное окно Android, без разрешений).
-        IconButton(onClick = {
-            val send = Intent(Intent.ACTION_SEND)
-                .setType("text/plain")
-                .putExtra(
-                    Intent.EXTRA_TEXT,
-                    "Заходи слушать музыку вместе в Unison!\n${io.github.glugchik.listentogether.room.InviteLinks.linkFor(room.code)}\nКод комнаты: ${room.code}",
-                )
-            context.startActivity(Intent.createChooser(send, "Пригласить в комнату"))
-        }) { Icon(painterResource(R.drawable.ic_share), "Пригласить в комнату") }
+        // Пригласить: QR-код (друг сканирует обычной камерой) и ссылка в мессенджер.
+        var inviteOpen by remember { mutableStateOf(false) }
+        IconButton(onClick = { inviteOpen = true }) { Icon(painterResource(R.drawable.ic_qr_code), "Пригласить по QR-коду") }
+        IconButton(onClick = { shareInvite(context, room.code) }) { Icon(painterResource(R.drawable.ic_share), "Отправить приглашение") }
+        if (inviteOpen) InviteDialog(room.code, onShare = { shareInvite(context, room.code) }, onDismiss = { inviteOpen = false })
         IconButton(onClick = vm::leave) { Icon(painterResource(R.drawable.ic_logout), "Выйти из комнаты") }
     }
     if (connection == RoomClient.Connection.RECONNECTING) {
         Text("Связь потеряна, переподключаемся…", color = MaterialTheme.colorScheme.error)
     }
+}
+
+/** Ссылка-приглашение через любой мессенджер (стандартное окно Android, без разрешений). */
+private fun shareInvite(context: android.content.Context, code: String) {
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(
+            Intent.EXTRA_TEXT,
+            "Заходи слушать музыку вместе в Unison!\n${io.github.glugchik.listentogether.room.InviteLinks.linkFor(code)}\nКод комнаты: $code",
+        )
+    context.startActivity(Intent.createChooser(send, "Пригласить в комнату"))
+}
+
+/**
+ * QR-код комнаты: друг наводит обычную камеру телефона (или Google Lens), нажимает ссылку —
+ * и Unison сам открывает комнату. Своей камеры приложению для этого не нужно.
+ */
+@Composable
+private fun InviteDialog(code: String, onShare: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Пригласить в комнату") },
+        text = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                io.github.glugchik.listentogether.ui.components.QrCode(
+                    io.github.glugchik.listentogether.room.InviteLinks.linkFor(code),
+                    Modifier.size(240.dp).clip(RoundedCornerShape(16.dp)),
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(code, fontSize = 30.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Пусть друг наведёт камеру телефона на код и нажмёт ссылку — Unison откроет комнату. " +
+                        "Если приложения ещё нет, ссылка предложит его скачать.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onShare) { Text("Отправить ссылку") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Готово") } },
+    )
 }
 
 @Composable
