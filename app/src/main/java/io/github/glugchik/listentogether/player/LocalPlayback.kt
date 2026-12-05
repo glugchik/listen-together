@@ -143,6 +143,13 @@ class LocalPlayback(
         publish()
     }
 
+    /** Уточнить название текущего списка (например, узнали точное имя исполнителя). */
+    fun renameContext(id: Long, name: String) {
+        if (id != contextId) return
+        contextName = name
+        publish()
+    }
+
     /** Дополнить текущий список в конце (например, треки SoundCloud, id которых узнали позже). */
     fun appendToContext(id: Long, tracks: List<TrackInput>) {
         if (id != contextId || tracks.isEmpty()) return

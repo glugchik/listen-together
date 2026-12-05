@@ -337,7 +337,45 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun playResult(r: SearchResult) {
         val s = _search.value
-        playFromResults(s.results, r, "Поиск: ${s.query.trim().take(40)}")
+        val artist = io.github.glugchik.listentogether.sources.mainArtist(r.artist)
+        // Нажали песню в поиске — дальше играют песни этого же исполнителя (как со страницы исполнителя).
+        if (artist == null || session.inRoom) {
+            playFromResults(s.results, r, "Поиск: ${s.query.trim().take(40)}")
+        } else {
+            playByArtist(r, artist, s.results)
+        }
+    }
+
+    /** Песня играет сразу, а следом — песни её исполнителя с его страницы (по кругу, пока не включите другое). */
+    private fun playByArtist(r: SearchResult, artist: String, results: List<SearchResult>) {
+        val s = _search.value
+        if (s.adding != null) return
+        _search.value = s.copy(adding = r.url)
+        viewModelScope.launch {
+            val first = runCatching { music.toTrackInput(r) }
+                .onFailure { _message.value = (it as? TrackUnavailableException)?.userMessage ?: "Не удалось включить трек" }
+                .getOrNull()
+            _search.value = _search.value.copy(adding = null)
+            if (first == null) return@launch
+            session.playFrom(listOf(first), 0, artist)
+            val ctx = session.local.contextId
+            session.startFilling(ctx)
+            // Его песни — с настоящей страницы исполнителя (на SoundCloud — аккаунт с галочкой).
+            val ref = runCatching { music.findArtist(r.service, artist) }.getOrNull()
+            val fromPage = ref?.let { runCatching { music.artistPage(it).tracks }.getOrNull() }.orEmpty()
+            val sameSong = io.github.glugchik.listentogether.sources.SearchMerge.key(r)
+            val tracks = fromPage.filterNot { it.url == r.url || io.github.glugchik.listentogether.sources.SearchMerge.key(it) == sameSong }
+                // страница не нашлась — берём из результатов поиска песни с тем же исполнителем
+                .ifEmpty { results.filter { it.url != r.url && io.github.glugchik.listentogether.sources.mainArtist(it.artist).equals(artist, ignoreCase = true) } }
+            val name = ref?.name ?: artist
+            session.local.renameContext(ctx, name)
+            val tail = coroutineScope {
+                tracks.take(MAX_SEARCH_CONTEXT).map { async { runCatching { music.toTrackInput(it) }.getOrNull() } }.awaitAll()
+            }.filterNotNull()
+            session.local.appendToContext(ctx, tail)
+            if (tracks.isNotEmpty()) session.keepPlayingArtist(ctx, name, tracks)
+            session.doneFilling(ctx)
+        }
     }
 
     /** Нажали трек в списке результатов (поиск, страница исполнителя): он играет, дальше — следующие. */

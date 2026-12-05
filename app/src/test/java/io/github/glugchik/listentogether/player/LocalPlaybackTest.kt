@@ -166,4 +166,15 @@ class LocalPlaybackTest {
         assertEquals(listOf("Song 2", "Song 3"), titles())
         assertEquals(0, lp.extras.value.manualCount)
     }
+
+    @Test
+    fun `уточнить название списка - только для текущего`() {
+        lp.playFrom(listOf(t(1)), 0, "daft punk")
+        val id = lp.contextId
+        lp.renameContext(id, "Daft Punk")
+        assertEquals("Daft Punk", lp.extras.value.contextName)
+        lp.playFrom(listOf(t(2)), 0, "Другое")
+        lp.renameContext(id, "Старое")
+        assertEquals("Другое", lp.extras.value.contextName)
+    }
 }
