@@ -53,6 +53,11 @@ import okhttp3.OkHttpClient
 /** Приложение держит один общий AppSession на всё время работы. */
 class ListenTogetherApp : Application() {
     val session: AppSession by lazy { AppSession(this) }
+
+    override fun onCreate() {
+        super.onCreate()
+        session.widgets.start() // виджет на рабочем столе следит за тем, что играет
+    }
 }
 
 val Context.session: AppSession get() = (applicationContext as ListenTogetherApp).session
@@ -246,6 +251,9 @@ class AppSession(private val app: Application) {
             if (intent.action == android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY && !inRoom && local.state.value?.isPlaying == true) pause()
         }
     }
+
+    /** Виджет на рабочем столе. */
+    val widgets by lazy { io.github.glugchik.listentogether.widget.PlayerWidgetUpdater(app, this) }
 
     /** Мы сейчас в комнате? */
     val inRoom: Boolean get() = client.room.value != null

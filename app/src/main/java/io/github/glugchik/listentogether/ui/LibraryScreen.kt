@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -435,6 +436,25 @@ fun SettingsDialog(vm: RoomViewModel, onDismiss: () -> Unit) {
                 }
                 Spacer(Modifier.size(8.dp))
                 WaveSettings(vm)
+                Spacer(Modifier.size(8.dp))
+                // Виджет: Android сам предложит поставить его на рабочий стол (если оболочка это умеет).
+                val context = androidx.compose.ui.platform.LocalContext.current
+                OutlinedButton(onClick = {
+                    val mgr = android.appwidget.AppWidgetManager.getInstance(context)
+                    val ok = mgr.isRequestPinAppWidgetSupported &&
+                        mgr.requestPinAppWidget(
+                            android.content.ComponentName(context, io.github.glugchik.listentogether.widget.PlayerWidgetProvider::class.java),
+                            null,
+                            null,
+                        )
+                    if (!ok) {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Удерживайте пустое место на рабочем столе → Виджеты → Unison",
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text("Добавить виджет на экран") }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } },

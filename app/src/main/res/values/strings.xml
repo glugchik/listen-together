@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Unison</string>
+    <string name="widget_description">Что играет и кнопки управления — в одну строку</string>
+    <string name="widget_idle">Нажмите, чтобы открыть</string>
+    <string name="widget_open">Открыть Unison</string>
+    <string name="widget_prev">Предыдущий трек</string>
+    <string name="widget_play">Играть или пауза</string>
+    <string name="widget_next">Следующий трек</string>
+    <string name="widget_fav">В любимые</string>
 </resources>
