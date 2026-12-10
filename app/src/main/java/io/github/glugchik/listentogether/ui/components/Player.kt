@@ -3,6 +3,7 @@ package io.github.glugchik.listentogether.ui.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -73,18 +74,37 @@ fun ArtworkImage(
     modifier: Modifier = Modifier,
     /** Эта песня сейчас играет — поверх обложки прыгают полоски в такт музыке. */
     nowPlaying: Boolean = false,
+    /** Квадрат, вписанный в отведённое место (а не на всю ширину) — чтобы обложка не выталкивала остальное. */
+    fitInside: Boolean = false,
 ) {
     val safe = Artwork.safe(url)
-    val base = (if (size != null) modifier.size(size) else modifier.fillMaxWidth().aspectRatio(1f))
+    val scheme = MaterialTheme.colorScheme
+    val base = when {
+        size != null -> modifier.size(size)
+        fitInside -> modifier.aspectRatio(1f, matchHeightConstraintsFirst = true)
+        else -> modifier.fillMaxWidth().aspectRatio(1f)
+    }
         .clip(RoundedCornerShape(corner))
-        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+        .background(scheme.surfaceContainerHighest)
+    // Пока картинка грузится — мягко «дышащая» заглушка вместо пустого квадрата.
+    var state by remember(safe) { mutableStateOf(if (safe == null) ArtState.NONE else ArtState.LOADING) }
     Box(base, contentAlignment = Alignment.Center) {
-        Icon(
-            painterResource(R.drawable.ic_music_note),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxSize(0.4f),
-        )
+        if (state == ArtState.LOADING) {
+            val pulse = androidx.compose.animation.core.rememberInfiniteTransition(label = "artPulse")
+            val a by pulse.animateFloat(
+                0.35f, 0.75f,
+                androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(800), androidx.compose.animation.core.RepeatMode.Reverse),
+                label = "artAlpha",
+            )
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = a }.background(scheme.surfaceContainerHigh))
+        } else if (state != ArtState.LOADED) {
+            Icon(
+                painterResource(R.drawable.ic_music_note),
+                contentDescription = null,
+                tint = scheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxSize(0.4f),
+            )
+        }
         if (safe != null) {
             val scale = Artwork.cropScaleFor(safe)
             AsyncImage(
@@ -92,6 +112,13 @@ fun ArtworkImage(
                 imageLoader = loader,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                onState = { st ->
+                    state = when (st) {
+                        is coil3.compose.AsyncImagePainter.State.Success -> ArtState.LOADED
+                        is coil3.compose.AsyncImagePainter.State.Error -> ArtState.NONE
+                        else -> ArtState.LOADING
+                    }
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer { scaleX = scale; scaleY = scale },
@@ -103,6 +130,8 @@ fun ArtworkImage(
         }
     }
 }
+
+private enum class ArtState { NONE, LOADING, LOADED }
 
 fun formatTime(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
@@ -300,21 +329,23 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(Modifier.weight(0.6f))
-            // Обложка чуть «дышит»: на паузе становится меньше.
-            // Масштаб, а не отступ: пружина может «перелететь» за 0, а отрицательный отступ роняет приложение.
+            // Обложка занимает всё свободное место, но не больше квадрата на всю ширину —
+            // так на любом экране помещаются и кнопки, и «Далее».
+            // Обложка чуть «дышит»: на паузе становится меньше (масштаб, а не отступ — отрицательный отступ роняет приложение).
             val artScale by animateFloatAsState(if (isPlaying) 1f else 0.88f, spring(dampingRatio = 0.6f), label = "art")
-            ArtworkImage(
-                artworkUrl,
-                loader,
-                size = null,
-                corner = 28.dp,
-                modifier = Modifier
-                    .then(collapseDrag)
-                    .graphicsLayer { scaleX = artScale; scaleY = artScale }
-                    .shadow(24.dp, RoundedCornerShape(28.dp)),
-            )
-            Spacer(Modifier.weight(0.6f))
+            Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                ArtworkImage(
+                    artworkUrl,
+                    loader,
+                    size = null,
+                    corner = 28.dp,
+                    fitInside = true,
+                    modifier = Modifier
+                        .then(collapseDrag)
+                        .graphicsLayer { scaleX = artScale; scaleY = artScale }
+                        .shadow(24.dp, RoundedCornerShape(28.dp)),
+                )
+            }
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -437,7 +468,7 @@ fun NowPlayingScreen(
                 Text("Плеером управляет только хост", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
             }
 
-            Spacer(Modifier.weight(0.4f))
+            Spacer(Modifier.height(8.dp))
             // «Далее» — нажмите, чтобы открыть всю очередь.
             Surface(onClick = onOpenQueue, color = scheme.surfaceContainer, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -8,6 +8,9 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,7 +55,7 @@ import io.github.glugchik.listentogether.ui.components.ArtworkImage
 import io.github.glugchik.listentogether.ui.components.formatTime
 
 private enum class LibSection(val title: String) {
-    PLAYLISTS("Плейлисты"), FAVORITES("Любимые"), ARTISTS("Исполнители"), HISTORY("История"),
+    PLAYLISTS("Плейлисты"), ARTISTS("Артисты"), FAVORITES("Любимые"), HISTORY("История"),
 }
 
 /** Вкладка «Библиотека»: очередь, любимые, история и плейлисты. */
@@ -63,44 +66,70 @@ fun LibraryTab(
     onOpenPlaylist: (String?) -> Unit,
 ) {
     val lib by vm.library.collectAsStateWithLifecycle()
-    var chosen by rememberSaveable { mutableStateOf(LibSection.PLAYLISTS) }
+    // Раздел хранится во ViewModel — так плитки на Главной открывают нужный раздел.
+    val chosenIndex by vm.librarySection.collectAsStateWithLifecycle()
+    val chosen = LibSection.entries.getOrElse(chosenIndex) { LibSection.PLAYLISTS }
     // Открыли плейлист (например, с главной) — показываем раздел «Плейлисты».
     val section = if (openPlaylist != null) LibSection.PLAYLISTS else chosen
     var addTo by remember { mutableStateOf<SavedTrack?>(null) }
 
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        LibSection.entries.forEach { s ->
-            FilterChip(
-                selected = section == s,
-                onClick = { chosen = s; onOpenPlaylist(null) },
-                label = { Text(s.title) },
-            )
-        }
+    // Все четыре раздела — в одной «таблетке», ничего не уезжает за край и не обрезается.
+    SegmentedTabs(
+        items = LibSection.entries.map { it.title },
+        selected = section.ordinal,
+        onSelect = { i -> vm.setLibrarySection(i); onOpenPlaylist(null) },
+    )
+
+    // Поиск по библиотеке: по названию, исполнителю или имени плейлиста (когда есть что искать).
+    var query by rememberSaveable { mutableStateOf("") }
+    val hasItems = lib.favorites.size + lib.history.size + lib.playlists.size + lib.artists.size > 8
+    if (openPlaylist == null && (hasItems || query.isNotEmpty())) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it.take(100) },
+            placeholder = { Text("Найти в библиотеке") },
+            leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) },
+            trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(painterResource(R.drawable.ic_close), "Очистить") } },
+            singleLine = true,
+            shape = RoundedCornerShape(28.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
+    val q = query.trim().lowercase()
+    fun SavedTrack.matches() = title.lowercase().contains(q) || artist?.lowercase()?.contains(q) == true
+    val view = if (q.isEmpty()) lib else lib.copy(
+        favorites = lib.favorites.filter { it.matches() },
+        history = lib.history.filter { it.matches() },
+        artists = lib.artists.filter { it.name.lowercase().contains(q) },
+        playlists = lib.playlists.filter { p -> p.name.lowercase().contains(q) || p.tracks.any { it.matches() } },
+    )
+
 
     when (section) {
         LibSection.FAVORITES -> {
-            if (lib.favorites.isEmpty()) {
+            if (view.favorites.isEmpty()) {
                 EmptyHint(R.drawable.ic_favorite_border, "Здесь будут любимые песни", "Нажмите ♡ на экране плеера, чтобы добавить песню")
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${lib.favorites.size} ${tracksWord(lib.favorites.size)}", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(onClick = { vm.playList(lib.favorites, "Любимые") }) {
+                    Text("${view.favorites.size} ${tracksWord(view.favorites.size)}", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Button(onClick = { vm.playList(view.favorites, "Любимые") }) {
                         Icon(painterResource(R.drawable.ic_play), null, Modifier.size(18.dp))
                         Text("  Слушать все")
                     }
                 }
-                lib.favorites.forEachIndexed { i, t ->
-                    SavedTrackRow(vm, t, onPlay = { vm.playFromList(lib.favorites, i, "Любимые") }, onAddToPlaylist = { addTo = t }, removeLabel = "Убрать из любимых", onRemove = { vm.removeFavorite(t.trackId) })
+                var shown by rememberSaveable { mutableStateOf(PAGE) }
+                view.favorites.take(shown).forEachIndexed { i, t ->
+                    SavedTrackRow(vm, t, onPlay = { vm.playFromList(view.favorites, i, "Любимые") }, onAddToPlaylist = { addTo = t }, removeLabel = "Убрать из любимых", onRemove = { vm.removeFavorite(t.trackId) })
                 }
+                ShowMore(view.favorites.size, shown) { shown += PAGE }
             }
         }
 
         LibSection.ARTISTS -> {
-            if (lib.artists.isEmpty()) {
+            if (view.artists.isEmpty()) {
                 EmptyHint(R.drawable.ic_people, "Нет подписок", "Найдите исполнителя в поиске и нажмите «Подписаться» на его странице")
             } else {
-                lib.artists.forEach { a ->
+                view.artists.forEach { a ->
                     Surface(
                         onClick = { vm.openArtist(a) },
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -120,16 +149,18 @@ fun LibraryTab(
         }
 
         LibSection.HISTORY -> {
-            if (lib.history.isEmpty()) {
+            if (view.history.isEmpty()) {
                 EmptyHint(R.drawable.ic_history, "История пуста", "Здесь появятся песни, которые вы слушали — одни или в комнате")
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Недавно слушали", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     TextButton(onClick = vm::clearHistory) { Text("Очистить") }
                 }
-                lib.history.forEachIndexed { i, t ->
-                    SavedTrackRow(vm, t, onPlay = { vm.playFromList(lib.history, i, "Недавно слушали") }, onAddToPlaylist = { addTo = t }, removeLabel = "Убрать из истории", onRemove = { vm.removeFromHistory(t.trackId) })
+                var shown by rememberSaveable { mutableStateOf(PAGE) }
+                view.history.take(shown).forEachIndexed { i, t ->
+                    SavedTrackRow(vm, t, onPlay = { vm.playFromList(view.history, i, "Недавно слушали") }, onAddToPlaylist = { addTo = t }, removeLabel = "Убрать из истории", onRemove = { vm.removeFromHistory(t.trackId) })
                 }
+                ShowMore(view.history.size, shown) { shown += PAGE }
             }
         }
 
@@ -139,7 +170,7 @@ fun LibraryTab(
                 PlaylistDetail(vm, playlist, onBack = { onOpenPlaylist(null) }, onAddToPlaylist = { addTo = it })
             } else {
                 OutlinedButton(onClick = { vm.openImport() }, modifier = Modifier.fillMaxWidth()) { Text("Импорт из Spotify или SoundCloud") }
-                PlaylistGrid(vm, lib.playlists, lib.favorites.size, onOpen = onOpenPlaylist, onOpenFavorites = { chosen = LibSection.FAVORITES })
+                PlaylistGrid(vm, view.playlists, view.favorites.size, onOpen = onOpenPlaylist, onOpenFavorites = { vm.setLibrarySection(LibSection.FAVORITES.ordinal) })
             }
         }
     }
@@ -159,6 +190,7 @@ private fun EmptyHint(icon: Int, title: String, text: String) {
 }
 
 /** Строка трека: нажать — играть; «⋮» — в очередь, в плейлист, удалить. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun SavedTrackRow(
     vm: RoomViewModel,
@@ -167,14 +199,15 @@ private fun SavedTrackRow(
     onAddToPlaylist: (() -> Unit)?,
     removeLabel: String,
     onRemove: () -> Unit,
-    extraItems: @Composable (close: () -> Unit) -> Unit = {},
+    extra: List<SongAction> = emptyList(),
 ) {
     var menu by remember { mutableStateOf(false) }
     Surface(
-        onClick = onPlay,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            // нажатие — играть, долгое нажатие — меню песни
+            .combinedClickable(onClick = onPlay, onLongClick = { menu = true }),
     ) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             ArtworkImage(track.artworkUrl ?: vm.artworkFor(track.trackId), vm.imageLoader, size = 52.dp, corner = 10.dp, nowPlaying = io.github.glugchik.listentogether.ui.components.LocalNowPlaying.current.isTrack(track.trackId))
@@ -184,49 +217,10 @@ private fun SavedTrackRow(
                 val sub = listOfNotNull(track.artist, track.durationMs?.let(::formatTime)).joinToString(" · ")
                 if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
-            Box {
-                IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_more), "Действия с треком") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Играть следующим") },
-                        leadingIcon = { Icon(painterResource(R.drawable.ic_skip_next), null, Modifier.size(20.dp)) },
-                        onClick = { menu = false; vm.playNextSaved(track) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("В очередь") },
-                        leadingIcon = { Icon(painterResource(R.drawable.ic_queue_music), null, Modifier.size(20.dp)) },
-                        onClick = { menu = false; vm.enqueueSaved(track) },
-                    )
-                    val fav = vm.library.value.favorites.any { it.trackId == track.trackId }
-                    DropdownMenuItem(
-                        text = { Text(if (fav) "Убрать из любимых" else "В любимые") },
-                        leadingIcon = { Icon(painterResource(if (fav) R.drawable.ic_favorite else R.drawable.ic_favorite_border), null, Modifier.size(20.dp)) },
-                        onClick = { menu = false; vm.toggleFavorite(track) },
-                    )
-                    if (onAddToPlaylist != null) {
-                        DropdownMenuItem(
-                            text = { Text("В плейлист…") },
-                            leadingIcon = { Icon(painterResource(R.drawable.ic_playlist_add), null, Modifier.size(20.dp)) },
-                            onClick = { menu = false; onAddToPlaylist() },
-                        )
-                    }
-                    if (track.artist != null) {
-                        DropdownMenuItem(
-                            text = { Text("Перейти к исполнителю") },
-                            leadingIcon = { Icon(painterResource(R.drawable.ic_people), null, Modifier.size(20.dp)) },
-                            onClick = { menu = false; vm.openArtistOf(track.trackId, track.artist) },
-                        )
-                    }
-                    extraItems { menu = false }
-                    DropdownMenuItem(
-                        text = { Text(removeLabel) },
-                        leadingIcon = { Icon(painterResource(R.drawable.ic_delete), null, Modifier.size(20.dp)) },
-                        onClick = { menu = false; onRemove() },
-                    )
-                }
-            }
+            IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_more), "Действия с треком") }
         }
     }
+    if (menu) SongSheet(vm, SongTarget.Saved(track), onDismiss = { menu = false }, removeLabel = removeLabel, onRemove = onRemove, extra = extra)
 }
 
 // ---------------- Плейлисты ----------------
@@ -318,10 +312,10 @@ private fun PlaylistDetail(vm: RoomViewModel, p: Playlist, onBack: () -> Unit, o
                 onAddToPlaylist = { onAddToPlaylist(t) },
                 removeLabel = "Убрать из плейлиста",
                 onRemove = { vm.removeFromPlaylist(p.id, t.trackId) },
-                extraItems = { close ->
-                    if (i > 0) DropdownMenuItem(text = { Text("Выше") }, onClick = { close(); vm.moveInPlaylist(p.id, t.trackId, i - 1) })
-                    if (i < p.tracks.lastIndex) DropdownMenuItem(text = { Text("Ниже") }, onClick = { close(); vm.moveInPlaylist(p.id, t.trackId, i + 1) })
-                },
+                extra = listOfNotNull(
+                    if (i > 0) SongAction("Поднять выше", R.drawable.ic_expand_more, { vm.moveInPlaylist(p.id, t.trackId, i - 1) }) else null,
+                    if (i < p.tracks.lastIndex) SongAction("Опустить ниже", R.drawable.ic_expand_more, { vm.moveInPlaylist(p.id, t.trackId, i + 1) }) else null,
+                ),
             )
         }
     }
@@ -393,74 +387,6 @@ private fun NameDialog(title: String, initial: String, confirm: String, onDismis
 }
 
 /** Настройки: качество звука и автопродолжение. */
-@Composable
-fun SettingsDialog(vm: RoomViewModel, onDismiss: () -> Unit) {
-    val quality by vm.quality.collectAsStateWithLifecycle()
-    val autoplay by vm.autoplay.collectAsStateWithLifecycle()
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Настройки") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Качество звука", style = MaterialTheme.typography.titleSmall)
-                listOf(
-                    StreamSelector.Quality.HIGH to ("Высокое" to "Opus ~160 кбит/с — лучший звук"),
-                    StreamSelector.Quality.SAVER to ("Экономия трафика" to "Opus ~70 кбит/с — для мобильного интернета"),
-                ).forEach { (q, text) ->
-                    Surface(
-                        onClick = { vm.setQuality(q) },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (quality == q) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = quality == q, onClick = { vm.setQuality(q) })
-                            Column(Modifier.padding(start = 4.dp)) {
-                                Text(text.first, style = MaterialTheme.typography.bodyLarge)
-                                Text(text.second, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-                Text(
-                    "Действует со следующей песни. В комнате у всех всегда высокое качество — так звук не расходится.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.size(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Автопродолжение", style = MaterialTheme.typography.titleSmall)
-                        Text("Похожие песни, когда очередь закончится", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(checked = autoplay, onCheckedChange = vm::setAutoplay)
-                }
-                Spacer(Modifier.size(8.dp))
-                WaveSettings(vm)
-                Spacer(Modifier.size(8.dp))
-                // Виджет: Android сам предложит поставить его на рабочий стол (если оболочка это умеет).
-                val context = androidx.compose.ui.platform.LocalContext.current
-                OutlinedButton(onClick = {
-                    val mgr = android.appwidget.AppWidgetManager.getInstance(context)
-                    val ok = mgr.isRequestPinAppWidgetSupported &&
-                        mgr.requestPinAppWidget(
-                            android.content.ComponentName(context, io.github.glugchik.listentogether.widget.PlayerWidgetProvider::class.java),
-                            null,
-                            null,
-                        )
-                    if (!ok) {
-                        android.widget.Toast.makeText(
-                            context,
-                            "Удерживайте пустое место на рабочем столе → Виджеты → Unison",
-                            android.widget.Toast.LENGTH_LONG,
-                        ).show()
-                    }
-                }, modifier = Modifier.fillMaxWidth()) { Text("Добавить виджет на экран") }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } },
-    )
-}
 
 /** Свич и выбор вида волны с живыми примерами. */
 @Composable
@@ -484,4 +410,38 @@ fun WavePickerDialog(vm: RoomViewModel, onDismiss: () -> Unit) {
         text = { Column(Modifier.verticalScroll(rememberScrollState())) { WaveSettings(vm) } },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } },
     )
+}
+
+/** Переключатель разделов: одна скруглённая полоса, выбранный раздел подсвечен. */
+@Composable
+fun SegmentedTabs(items: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(color = scheme.surfaceContainerHigh, shape = RoundedCornerShape(50), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(4.dp)) {
+            items.forEachIndexed { i, label ->
+                val isSel = i == selected
+                Surface(
+                    onClick = { onSelect(i) },
+                    shape = RoundedCornerShape(50),
+                    color = if (isSel) scheme.primary else androidx.compose.ui.graphics.Color.Transparent,
+                    contentColor = if (isSel) scheme.onPrimary else scheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f).height(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Длинные списки показываем порциями — так раздел открывается сразу. */
+private const val PAGE = 30
+
+@Composable
+private fun ShowMore(total: Int, shown: Int, onMore: () -> Unit) {
+    if (total > shown) {
+        OutlinedButton(onClick = onMore, modifier = Modifier.fillMaxWidth()) { Text("Показать ещё (${total - shown})") }
+    }
 }

@@ -365,6 +365,15 @@ class MusicSource(
     }
 
     /** Обложка трека: YouTube — сразу по id, SoundCloud — из уже полученных данных о треке. */
+    /** Обложка трека, если её ещё нет в памяти (один запрос; для старых записей истории SoundCloud). */
+    suspend fun fetchArtwork(trackId: String): String? = withContext(Dispatchers.IO) {
+        artworkUrl(trackId)?.let { return@withContext it }
+        val id = TrackId.parse(trackId) ?: return@withContext null
+        val svc = service(id.service)
+        val info = runCatching { StreamInfo.getInfo(svc, svc.streamLHFactory.getUrl(id.id)) }.getOrNull() ?: return@withContext null
+        pickImage(info.thumbnails, targetPx = 720)?.also { synchronized(artworkCache) { artworkCache[trackId] = it } }
+    }
+
     override fun artworkUrl(trackId: String): String? =
         Artwork.forTrackId(trackId) ?: synchronized(artworkCache) { artworkCache[trackId] }
 

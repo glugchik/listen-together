@@ -68,60 +68,99 @@ fun HomeScreen(
     onOpenTogether: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
+    onOpenSettings: () -> Unit = {},
+    onOpenLibrarySection: (Int) -> Unit = {},
 ) {
     val lib by vm.library.collectAsStateWithLifecycle()
+    val active by vm.active.collectAsStateWithLifecycle()
+    val nick by vm.nick.collectAsStateWithLifecycle()
+    val scheme = MaterialTheme.colorScheme
 
     Spacer(Modifier.height(4.dp))
-    // Строка поиска-«пилюля» и кнопка «Слушать вместе» справа.
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Surface(
-            onClick = onOpenSearch,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(28.dp),
-            modifier = Modifier.weight(1f).height(52.dp),
-        ) {
-            Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(R.drawable.ic_search), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("  Поиск музыки", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    // Приветствие и значок профиля (там настройки).
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(greeting(), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
+            Text(
+                nick.ifBlank { "Что послушаем?" },
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Surface(onClick = onOpenSettings, shape = CircleShape, color = scheme.primaryContainer, modifier = Modifier.size(48.dp)) {
+            Box(contentAlignment = Alignment.Center) {
+                val initial = nick.trim().take(1).uppercase()
+                if (initial.isNotEmpty()) {
+                    Text(initial, style = MaterialTheme.typography.titleLarge, color = scheme.onPrimaryContainer)
+                } else {
+                    Icon(painterResource(R.drawable.ic_settings), "Настройки", tint = scheme.onPrimaryContainer)
+                }
             }
         }
-        Surface(
-            onClick = onOpenTogether,
-            color = if (room != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = if (room != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-            shape = CircleShape,
-            modifier = Modifier.size(52.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) { Icon(painterResource(R.drawable.ic_people), "Слушать вместе") }
+    }
+
+    // Поиск — на всю ширину
+    Surface(onClick = onOpenSearch, color = scheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth().height(52.dp)) {
+        Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.ic_search), null, tint = scheme.onSurfaceVariant)
+            Text("  Поиск песен и исполнителей", color = scheme.onSurfaceVariant)
         }
     }
 
     UpdateBanner(vm)
 
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        MOODS.forEach { (label, query) ->
-            Surface(
-                onClick = { vm.quickSearch(query); onOpenSearch() },
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+    // «Продолжить»: последняя песня одним нажатием (когда сейчас ничего не играет).
+    val last = lib.history.firstOrNull()
+    if (active?.current == null && last != null) {
+        Surface(
+            onClick = { vm.playFromList(lib.history, 0, "Недавно слушали") },
+            color = scheme.secondaryContainer,
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                ArtworkImage(last.artworkUrl ?: vm.artworkFor(last.trackId), vm.imageLoader, size = 64.dp, corner = 14.dp)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text("Продолжить", style = MaterialTheme.typography.labelMedium, color = scheme.onSecondaryContainer)
+                    Text(last.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = scheme.onSecondaryContainer)
+                    last.artist?.let { Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 1, color = scheme.onSecondaryContainer) }
+                }
+                Box(Modifier.size(48.dp).background(scheme.primary, CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(painterResource(R.drawable.ic_play), "Играть", tint = scheme.onPrimary)
+                }
             }
         }
     }
 
-    Column(Modifier.padding(top = 8.dp)) {
-        Text(greeting(), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(
-            vm.savedNick.ifBlank { "Что послушаем?" },
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    // Быстрый доступ: 4 плитки
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QuickTile(R.drawable.ic_favorite, "Любимые", if (lib.favorites.isEmpty()) "пока пусто" else "${lib.favorites.size} ${tracksWord(lib.favorites.size)}", Modifier.weight(1f)) { onOpenLibrarySection(2) }
+            QuickTile(R.drawable.ic_history, "История", if (lib.history.isEmpty()) "пока пусто" else "${lib.history.size} ${tracksWord(lib.history.size)}", Modifier.weight(1f)) { onOpenLibrarySection(3) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QuickTile(R.drawable.ic_queue_music, "Плейлисты", if (lib.playlists.isEmpty()) "создать" else "${lib.playlists.size}", Modifier.weight(1f)) { onOpenLibrarySection(0) }
+            QuickTile(
+                R.drawable.ic_people,
+                if (room != null) "Комната ${room.code}" else "Слушать вместе",
+                if (room != null) "${room.members.size} ${peopleWord(room.members.size)}" else "с друзьями",
+                Modifier.weight(1f),
+                highlighted = room != null,
+                onClick = onOpenTogether,
+            )
+        }
     }
 
-    if (room != null) RoomBanner(room, onOpenTogether) else TogetherPromo(onOpenTogether)
+    // Настроения
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        MOODS.forEach { (label, query) ->
+            Surface(onClick = { vm.quickSearch(query); onOpenSearch() }, color = scheme.surfaceContainer, shape = RoundedCornerShape(12.dp)) {
+                Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+            }
+        }
+    }
 
     if (lib.history.isEmpty() && lib.favorites.isEmpty() && lib.playlists.isEmpty() && lib.artists.isEmpty()) {
         Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
@@ -260,6 +299,27 @@ private fun RoomBanner(room: RoomState, onOpen: () -> Unit) {
                 Text("${room.members.size} ${peopleWord(room.members.size)} в комнате", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
             }
             Text("Открыть", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+        }
+    }
+}
+
+/** Плитка быстрого доступа на Главной. */
+@Composable
+private fun QuickTile(icon: Int, title: String, subtitle: String, modifier: Modifier = Modifier, highlighted: Boolean = false, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = if (highlighted) scheme.primary else scheme.surfaceContainer,
+        contentColor = if (highlighted) scheme.onPrimary else scheme.onSurface,
+        modifier = modifier.height(64.dp),
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(icon), null, Modifier.size(24.dp), tint = if (highlighted) scheme.onPrimary else scheme.primary)
+            Column(Modifier.padding(start = 10.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 1, color = if (highlighted) scheme.onPrimary else scheme.onSurfaceVariant)
+            }
         }
     }
 }

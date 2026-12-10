@@ -53,6 +53,28 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     /** Код последней комнаты — чтобы быстро вернуться, если выкинуло или вышли случайно. */
     val savedCode: String get() = prefs.getString("code", null) ?: ""
 
+    /** Знакомство при первом запуске — только новым (без ника и без отметки «уже видели»). */
+    private val _showOnboarding = MutableStateFlow(!prefs.getBoolean("onboarded", false) && savedNick.isBlank())
+    val showOnboarding = _showOnboarding.asStateFlow()
+
+    fun finishOnboarding(nick: String) {
+        saveNick(nick)
+        prefs.edit().putBoolean("onboarded", true).apply()
+        _showOnboarding.value = false
+    }
+
+    /** Ник для экрана (обновляется сразу, как только его поменяли). */
+    private val _nick = MutableStateFlow(savedNick)
+    val nick = _nick.asStateFlow()
+
+    /** Запомнить ник (если он правильный) — чтобы больше не спрашивать. */
+    fun saveNick(nick: String) {
+        if (Validation.isValidNick(nick)) {
+            prefs.edit().putString("nick", nick.trim()).apply()
+            _nick.value = nick.trim()
+        }
+    }
+
     private fun remember(serverUrl: String, nick: String) {
         prefs.edit().putString("server", serverUrl.trim()).putString("nick", nick.trim()).apply()
     }
@@ -64,6 +86,11 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     fun artworkFor(trackId: String): String? = session.artworkFor(trackId)
 
     // ---------- Библиотека ----------
+
+    /** Открытый раздел библиотеки: 0 плейлисты, 1 артисты, 2 любимые, 3 история. */
+    private val _librarySection = MutableStateFlow(0)
+    val librarySection = _librarySection.asStateFlow()
+    fun setLibrarySection(i: Int) { _librarySection.value = i.coerceIn(0, 3) }
 
     val library = session.library.data
 
@@ -443,6 +470,21 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Песня из поиска → запись для библиотеки (узнаём id трека). */
+    fun savedFromResult(r: SearchResult, then: (io.github.glugchik.listentogether.library.SavedTrack) -> Unit) {
+        viewModelScope.launch {
+            runCatching { music.toTrackInput(r) }
+                .onSuccess { then(io.github.glugchik.listentogether.library.SavedTrack.from(it).copy(artworkUrl = r.thumbnailUrl ?: artworkFor(it.trackId))) }
+                .onFailure { _message.value = (it as? TrackUnavailableException)?.userMessage ?: "Не удалось открыть песню" }
+        }
+    }
+
+    /** «В любимые» прямо из поиска. */
+    fun favoriteResult(r: SearchResult) = savedFromResult(r) { toggleFavorite(it) }
+
+    /** «К исполнителю» из поиска. */
+    fun openArtistOfResult(r: SearchResult) = openArtistByName(r.service, r.artist)
+
     /** «В очередь» / «Играть следующим» из поиска. */
     fun enqueueResult(r: SearchResult, next: Boolean) {
         viewModelScope.launch {
@@ -565,6 +607,14 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     val update = session.update
     fun dismissUpdate() = session.dismissUpdate()
 
+    /** «Проверить обновления»: результат — сообщением. */
+    fun checkUpdatesNow() {
+        viewModelScope.launch {
+            val found = runCatching { session.checkForUpdatesNow() }.getOrElse { _message.value = "Не удалось проверить. Нет интернета?"; return@launch }
+            toast(if (found != null) "Вышла Unison ${found.version} — смотрите баннер на Главной" else "У вас последняя версия")
+        }
+    }
+
     // ---------- Волна в плеере ----------
     val waveEnabled = session.waveEnabled
     fun setWaveEnabled(on: Boolean) = session.setWaveEnabled(on)
@@ -631,6 +681,11 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     /** «Перейти к исполнителю» по треку: ищем исполнителя по имени на том же сервисе. */
     fun openArtistOf(trackId: String, artistName: String?) {
         val service = TrackId.parse(trackId)?.service ?: return
+        openArtistByName(service, artistName)
+    }
+
+    /** Открыть исполнителя по имени на сервисе (ищем его страницу). */
+    fun openArtistByName(service: MusicService, artistName: String?) {
         val name = mainArtist(artistName) ?: return
         artistJob?.cancel()
         _artist.value = ArtistUi(ArtistRef(service, url = "", name = name))

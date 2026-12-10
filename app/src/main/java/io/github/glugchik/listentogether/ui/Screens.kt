@@ -44,6 +44,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -145,6 +146,7 @@ private fun MainScreenContent(vm: RoomViewModel) {
     val contentScroll = rememberScrollState()
     var lyricsOpen by rememberSaveable { mutableStateOf(false) }
     var queueOpen by rememberSaveable { mutableStateOf(false) }
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
     // Открыли ссылку-приглашение — показываем вкладку «Вместе».
     val openTogether by vm.openTogether.collectAsStateWithLifecycle()
     LaunchedEffect(openTogether) {
@@ -223,13 +225,15 @@ private fun MainScreenContent(vm: RoomViewModel) {
                         onOpenTogether = { tab = Tab.TOGETHER },
                         onOpenLibrary = { openPlaylist = null; tab = Tab.LIBRARY },
                         onOpenPlaylist = { openPlaylist = it; tab = Tab.LIBRARY },
+                        onOpenSettings = { settingsOpen = true },
+                        onOpenLibrarySection = { i -> openPlaylist = null; vm.setLibrarySection(i); tab = Tab.LIBRARY },
                     )
                     Tab.TOGETHER ->
                         if (currentRoom != null) {
                             RoomHeader(vm, currentRoom, connection)
                             RoomTab(vm, currentRoom, memberId, isHost, onOpenSearch = { tab = Tab.SEARCH }, onOpenQueue = { queueOpen = true })
                         } else {
-                            TogetherIntro(vm, busy = connection != RoomClient.Connection.DISCONNECTED)
+                            TogetherStart(vm, busy = connection != RoomClient.Connection.DISCONNECTED)
                         }
                     Tab.SEARCH -> {
                         Spacer(Modifier.height(8.dp))
@@ -237,12 +241,11 @@ private fun MainScreenContent(vm: RoomViewModel) {
                     }
                     Tab.LIBRARY -> {
                         Spacer(Modifier.height(8.dp))
-                        var settings by remember { mutableStateOf(false) }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Библиотека", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { settings = true }) { Icon(painterResource(R.drawable.ic_settings), "Настройки") }
+                            IconButton(onClick = { settingsOpen = true }) { Icon(painterResource(R.drawable.ic_settings), "Настройки") }
                         }
-                        if (settings) SettingsDialog(vm, onDismiss = { settings = false })
+
                         LibraryTab(vm, openPlaylist, onOpenPlaylist = { openPlaylist = it })
                     }
                 }
@@ -334,6 +337,15 @@ private fun MainScreenContent(vm: RoomViewModel) {
             InviteDialog(currentRoom.code, onShare = { shareInvite(qrContext, currentRoom.code) }, onDismiss = vm::dismissQr)
         }
 
+        // Знакомство при первом запуске — поверх всего
+        val onboarding by vm.showOnboarding.collectAsStateWithLifecycle()
+        if (onboarding) OnboardingScreen(vm)
+
+        // Настройки — на весь экран поверх
+        AnimatedVisibility(visible = settingsOpen, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+            SettingsScreen(vm, onClose = { settingsOpen = false })
+        }
+
         // Импорт плейлиста (из библиотеки или «Поделиться → Unison»)
         ImportDialog(vm, onOpenPlaylist = { id -> expanded = false; queueOpen = false; vm.closeArtist(); openPlaylist = id; tab = Tab.LIBRARY })
 
@@ -356,32 +368,6 @@ private fun MainScreenContent(vm: RoomViewModel) {
 // ---------------- «Слушать вместе» ----------------
 
 /** Вкладка «Вместе», пока вы не в комнате: что это и форма входа. */
-@Composable
-private fun TogetherIntro(vm: RoomViewModel, busy: Boolean) {
-    Spacer(Modifier.height(8.dp))
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .background(
-                androidx.compose.ui.graphics.Brush.linearGradient(listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.surfaceContainer)),
-                RoundedCornerShape(28.dp),
-            )
-            .padding(24.dp),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.size(56.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(painterResource(R.drawable.ic_people), null, Modifier.size(30.dp), tint = MaterialTheme.colorScheme.onPrimary)
-            }
-            Text("Слушать вместе", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text(
-                "Создайте комнату и отправьте код друзьям — музыка будет играть у всех одновременно. " +
-                    "Каждый может добавлять песни в общую очередь.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-    TogetherForm(vm, busy)
-}
 
 /** Плавающая нижняя панель: только значки, выбранный — в «пилюле». */
 @Composable
@@ -422,95 +408,6 @@ private fun FloatingNavBar(selected: Tab, inRoom: Boolean, queueSize: Int, onSel
     }
 }
 
-@Composable
-private fun TogetherForm(vm: RoomViewModel, busy: Boolean) {
-    var server by rememberSaveable { mutableStateOf(vm.savedServer) }
-    var nick by rememberSaveable { mutableStateOf(vm.savedNick) }
-    var code by rememberSaveable { mutableStateOf(vm.savedCode) }
-    var password by rememberSaveable { mutableStateOf("") }
-    val invite by vm.inviteCode.collectAsStateWithLifecycle()
-    LaunchedEffect(invite) { invite?.let { code = it } } // открыли ссылку-приглашение — код уже подставлен
-
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(20.dp)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (RoomViewModel.canEditServer) {
-                OutlinedTextField(
-                    value = server, onValueChange = { server = it.trim() },
-                    label = { Text("Сервер (только в debug)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            OutlinedTextField(
-                value = nick, onValueChange = { nick = it.take(Validation.MAX_NICK_LENGTH) },
-                label = { Text("Ваш ник") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            )
-            Text("Войти к друзьям", style = MaterialTheme.typography.titleSmall)
-            OutlinedTextField(
-                value = code, onValueChange = { code = Validation.normalizeCode(it).take(6) },
-                label = { Text("Код комнаты") }, singleLine = true,
-                textStyle = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Monospace, letterSpacing = 4.sp),
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(onClick = { vm.join(server, code, nick, password) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                Text("Войти по коду")
-            }
-            val activity = LocalContext.current as? MainActivity
-            if (activity != null) {
-                OutlinedButton(onClick = { activity.startQrScan() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                    Icon(painterResource(R.drawable.ic_qr_scan), null, Modifier.size(18.dp))
-                    Text("  Сканировать QR друга")
-                }
-            }
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
-            Text("Своя комната", style = MaterialTheme.typography.titleSmall)
-            OutlinedTextField(
-                value = password, onValueChange = { password = it.take(64) },
-                label = { Text("Пароль комнаты (необязательно)") }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
-            )
-            val state by vm.active.collectAsStateWithLifecycle()
-            val carry = if (state?.current != null && vm.client.room.value == null) vm.transferableCount() else 0
-            if (carry > 0) {
-                // Своя музыка переедет в комнату — как «совместная сессия» у стримингов.
-                Button(onClick = { vm.create(server, nick, password) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                    Text("Создать комнату с этой музыкой")
-                }
-                Text(
-                    "«${state?.current?.title}» продолжит играть с того же места — уже у всех. " +
-                        "В комнату переедут $carry ${tracksWord(carry)} из вашей очереди.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                OutlinedButton(onClick = { vm.create(server, nick, password) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                    Text("Создать комнату")
-                }
-            }
-            if (busy) {
-                // Бесплатный сервер засыпает без дела — первое подключение может занять до минуты.
-                var waited by remember { mutableIntStateOf(0) }
-                LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(1000); waited++ } }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Column(Modifier.weight(1f)) {
-                        Text(if (waited < 4) "Подключение…" else "Будим сервер…")
-                        if (waited >= 4) {
-                            Text(
-                                "Он засыпает, когда никто не слушает. Обычно до минуты · ${waited} с",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    TextButton(onClick = vm::cancelConnect) { Text("Отмена") }
-                }
-                if (waited >= 4) {
-                    LinearProgressIndicator(progress = { (waited / 60f).coerceAtMost(0.95f) }, modifier = Modifier.fillMaxWidth())
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun RoomHeader(vm: RoomViewModel, room: RoomState, connection: RoomClient.Connection) {
@@ -729,6 +626,7 @@ private fun MemberRow(
 
 // ---------------- Поиск ----------------
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun SearchPanel(vm: RoomViewModel) {
     val search by vm.search.collectAsStateWithLifecycle()
@@ -763,6 +661,7 @@ private fun SearchPanel(vm: RoomViewModel) {
     // Пустая строка поиска — показываем недавние запросы (вместо старых результатов).
     val recent by vm.recentSearches.collectAsStateWithLifecycle()
     if (search.query.isBlank() && !search.loading) {
+        GenreTiles { q -> vm.quickSearch(q); focus.clearFocus() }
         if (recent.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Недавние", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -795,12 +694,13 @@ private fun SearchPanel(vm: RoomViewModel) {
         if (search.results.isNotEmpty()) Text("Песни", style = MaterialTheme.typography.titleMedium)
     }
     search.results.forEach { r ->
+        var menu by remember(r.url) { mutableStateOf(false) }
         Surface(
-            onClick = { vm.playResult(r) },
-            enabled = search.adding == null,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth(),
+            // нажатие — играть, долгое нажатие — меню песни
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                .combinedClickable(enabled = search.adding == null, onClick = { vm.playResult(r) }, onLongClick = { menu = true }),
         ) {
             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ArtworkImage(r.thumbnailUrl, vm.imageLoader, size = 52.dp, corner = 10.dp, nowPlaying = LocalNowPlaying.current.isTrack(r.title, r.artist))
@@ -820,21 +720,36 @@ private fun SearchPanel(vm: RoomViewModel) {
                 if (search.adding == r.url) {
                     CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                 } else {
-                    var menu by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_more), "Действия с треком") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Играть следующим") },
-                                leadingIcon = { Icon(painterResource(R.drawable.ic_skip_next), null, Modifier.size(20.dp)) },
-                                onClick = { menu = false; vm.enqueueResult(r, next = true) },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("В очередь") },
-                                leadingIcon = { Icon(painterResource(R.drawable.ic_queue_music), null, Modifier.size(20.dp)) },
-                                onClick = { menu = false; vm.enqueueResult(r, next = false) },
-                            )
-                        }
+                    IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_more), "Действия с треком") }
+                    if (menu) SongSheet(vm, SongTarget.Result(r), onDismiss = { menu = false })
+                }
+            }
+        }
+    }
+}
+
+/** Жанры и настроения на пустом поиске: нажали — сразу ищем. */
+private val GENRES = listOf(
+    "Хиты" to "top hits 2026", "Рэп" to "русский рэп хиты", "Рок" to "rock classics", "Электроника" to "electronic music",
+    "Чилл" to "chill lofi", "Для бега" to "running music", "Для учёбы" to "study music", "Инди" to "indie hits",
+)
+
+@Composable
+private fun GenreTiles(onPick: (String) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val colors = listOf(scheme.primaryContainer, scheme.secondaryContainer, scheme.tertiaryContainer, scheme.surfaceContainerHighest)
+    Text("Жанры и настроения", style = MaterialTheme.typography.titleMedium)
+    GENRES.chunked(2).forEachIndexed { row, pair ->
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            pair.forEachIndexed { col, (label, query) ->
+                Surface(
+                    onClick = { onPick(query) },
+                    color = colors[(row * 2 + col) % colors.size],
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f).height(56.dp),
+                ) {
+                    Box(Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
+                        Text(label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

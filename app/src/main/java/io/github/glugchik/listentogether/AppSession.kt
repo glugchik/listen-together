@@ -155,6 +155,17 @@ class AppSession(private val app: Application) {
         }
     }
 
+    /** Кнопка «Проверить обновления» в настройках: сразу, без ожидания суток. Возвращает новую версию или null. */
+    suspend fun checkForUpdatesNow(): io.github.glugchik.listentogether.sources.UpdateInfo? {
+        val found = updates.check(BuildConfig.VERSION_NAME)
+        prefs.edit().putLong("update_checked_at", System.currentTimeMillis()).apply()
+        if (found != null) {
+            prefs.edit().putString("update_version", found.version).putString("update_url", found.pageUrl).remove("update_dismissed").apply()
+            _update.value = found
+        }
+        return found
+    }
+
     /** «Позже»: эту версию больше не предлагаем (следующую — предложим). */
     fun dismissUpdate() {
         _update.value?.let { prefs.edit().putString("update_dismissed", it.version).apply() }
@@ -328,12 +339,21 @@ class AppSession(private val app: Application) {
                 if (on) runCatching { app.startService(Intent(app, PlaybackService::class.java)) }
             }
         }
+        // Старые записи истории SoundCloud без обложки — один раз дотягиваем (немного, в фоне).
+        scope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(3_000)
+            library.data.value.history.asSequence()
+                .filter { it.artworkUrl == null && it.trackId.startsWith("sc:") }
+                .take(12)
+                .forEach { t -> music.fetchArtwork(t.trackId)?.let { library.rememberArtwork(t.trackId, it) } }
+        }
         // Своя очередь кончилась на текущей песне — подбираем похожие.
         scope.launch { local.state.collect { maybeAutoplay() } }
         // Каждый новый трек (и в комнате, и одному) попадает в историю.
         scope.launch {
             active.map { it?.current }.distinctUntilChangedBy { it?.id }.collect { item ->
-                if (item != null) library.addToHistory(SavedTrack.from(item))
+                // обложку кладём сразу — иначе у SoundCloud она не успевает сохраниться
+                if (item != null) library.addToHistory(SavedTrack.from(item).copy(artworkUrl = artworkFor(item.trackId)))
             }
         }
         scope.launch {

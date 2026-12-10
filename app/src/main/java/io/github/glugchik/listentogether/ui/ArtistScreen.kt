@@ -3,6 +3,7 @@ package io.github.glugchik.listentogether.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -92,6 +93,7 @@ private fun VerifiedBadge(size: Dp) {
 }
 
 /** Страница исполнителя: фото, «Слушать», «Перемешать», «Подписаться», популярные треки. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ArtistScreen(vm: RoomViewModel) {
     val ui by vm.artist.collectAsStateWithLifecycle()
@@ -199,11 +201,14 @@ fun ArtistScreen(vm: RoomViewModel) {
             page.tracks.forEachIndexed { i, r ->
                 var menu by remember { mutableStateOf(false) }
                 Surface(
-                    onClick = { vm.playFromResults(page.tracks, r, state.ref.name, artistMode = true) },
-                    enabled = search.adding == null,
                     color = scheme.surfaceContainerLow,
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    // нажатие — играть, долгое нажатие — меню песни
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).combinedClickable(
+                        enabled = search.adding == null,
+                        onClick = { vm.playFromResults(page.tracks, r, state.ref.name, artistMode = true) },
+                        onLongClick = { menu = true },
+                    ),
                 ) {
                     Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("${i + 1}", style = MaterialTheme.typography.titleSmall, color = scheme.onSurfaceVariant, modifier = Modifier.width(28.dp), textAlign = TextAlign.Center)
@@ -216,13 +221,8 @@ fun ArtistScreen(vm: RoomViewModel) {
                         if (search.adding == r.url) {
                             CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                         } else {
-                            Box {
-                                IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_more), "Действия с треком") }
-                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                    DropdownMenuItem(text = { Text("Играть следующим") }, onClick = { menu = false; vm.enqueueResult(r, next = true) })
-                                    DropdownMenuItem(text = { Text("В очередь") }, onClick = { menu = false; vm.enqueueResult(r, next = false) })
-                                }
-                            }
+                            IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_more), "Действия с треком") }
+                            if (menu) SongSheet(vm, SongTarget.Result(r), onDismiss = { menu = false })
                         }
                     }
                 }
