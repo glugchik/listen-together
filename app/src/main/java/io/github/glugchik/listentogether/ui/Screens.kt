@@ -327,6 +327,16 @@ private fun MainScreenContent(vm: RoomViewModel) {
             )
         }
 
+        // «Мой QR» с виджета — окно с QR комнаты
+        val showQr by vm.showQr.collectAsStateWithLifecycle()
+        val qrContext = LocalContext.current
+        if (showQr && currentRoom != null) {
+            InviteDialog(currentRoom.code, onShare = { shareInvite(qrContext, currentRoom.code) }, onDismiss = vm::dismissQr)
+        }
+
+        // Импорт плейлиста (из библиотеки или «Поделиться → Unison»)
+        ImportDialog(vm, onOpenPlaylist = { id -> expanded = false; queueOpen = false; vm.closeArtist(); openPlaylist = id; tab = Tab.LIBRARY })
+
         // Короткая подсказка («Добавлено в любимые»)
         AnimatedVisibility(
             visible = toast != null,
@@ -443,6 +453,13 @@ private fun TogetherForm(vm: RoomViewModel, busy: Boolean) {
             )
             Button(onClick = { vm.join(server, code, nick, password) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text("Войти по коду")
+            }
+            val activity = LocalContext.current as? MainActivity
+            if (activity != null) {
+                OutlinedButton(onClick = { activity.startQrScan() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Icon(painterResource(R.drawable.ic_qr_scan), null, Modifier.size(18.dp))
+                    Text("  Сканировать QR друга")
+                }
             }
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
             Text("Своя комната", style = MaterialTheme.typography.titleSmall)

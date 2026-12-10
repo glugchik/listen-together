@@ -138,6 +138,7 @@ fun LibraryTab(
             if (playlist != null) {
                 PlaylistDetail(vm, playlist, onBack = { onOpenPlaylist(null) }, onAddToPlaylist = { addTo = it })
             } else {
+                OutlinedButton(onClick = { vm.openImport() }, modifier = Modifier.fillMaxWidth()) { Text("Импорт из Spotify или SoundCloud") }
                 PlaylistGrid(vm, lib.playlists, lib.favorites.size, onOpen = onOpenPlaylist, onOpenFavorites = { chosen = LibSection.FAVORITES })
             }
         }

@@ -89,6 +89,8 @@ listen-together/
    0.2.8: песня из поиска → дальше только песни этого исполнителя (страница исполнителя, по кругу), как режим исполнителя.
    0.2.9: виджет на рабочий стол 4×1 (RemoteViews; обложка, песня, ⏮⏯⏭, ❤️), обновляется только при изменениях;
      кнопки — через WidgetActionReceiver (exported=false). Волну с виджета убрали: виджеты нельзя анимировать плавно.
+   0.3.0: импорт плейлистов Spotify (страница embed, без ключей; подбор песни на YouTube Music) и SoundCloud (плейлисты, лайки;
+     Go+ → YouTube Music); на виджете «Мой QR» и «Сканер» (Google Code Scanner, без разрешения CAMERA; keep-правила ML Kit в proguard).
    Порядок сейчас: A ✅, B ✅, C ✅, F1 ✅, F2 ✅, F3 ✅, F4 ✅, F5 ✅, D ✅, дальше E.
    Не берём из SpatialFlow: автоустановку обновлений, вход Google/аккаунты, локальную библиотеку, crossfade, лишние разрешения, неофициальные источники текстов.
 5. ✅ GitHub Actions (build-apk.yml): тег vX.Y.Z → тесты, подписанный .apk, Release с SHA-256. Ключ — только в GitHub Secrets (LT_KEYSTORE_BASE64, LT_KEYSTORE_PASSWORD, LT_KEY_ALIAS, LT_KEY_PASSWORD), копия у владельца вне репозитория. versionCode из версии (1.2.3 → 10203).

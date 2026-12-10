@@ -8,4 +8,6 @@
     <string name="widget_play">Играть или пауза</string>
     <string name="widget_next">Следующий трек</string>
     <string name="widget_fav">В любимые</string>
+    <string name="widget_qr">Мой QR комнаты</string>
+    <string name="widget_scan">Сканировать QR друга</string>
 </resources>

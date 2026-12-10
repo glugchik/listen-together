@@ -136,6 +136,12 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
 
     fun handleShare(text: String?) {
         val link = ShareLinks.parse(text)
+        // Поделились плейлистом Spotify / SoundCloud — предлагаем импорт.
+        if (link == null && io.github.glugchik.listentogether.sources.ImportLinks.parse(text) != null) {
+            openImport(text.orEmpty().take(500))
+            startImport()
+            return
+        }
         if (link == null) {
             _message.value = "Это не ссылка на трек YouTube, YouTube Music или SoundCloud"
             return
@@ -159,6 +165,10 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         session.checkForUpdates()
+        // Комната создана по кнопке «Мой QR» — сразу показываем её QR.
+        viewModelScope.launch {
+            client.room.collect { r -> if (r != null && qrAfterJoin) { qrAfterJoin = false; _showQr.value = true } }
+        }
         viewModelScope.launch {
             client.events.collect { e ->
                 _message.value = when (e) {
@@ -212,6 +222,28 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     /** Каждый раз, когда нужно показать вкладку «Вместе» (открыли приглашение). */
     private val _openTogether = MutableStateFlow(0)
     val openTogether = _openTogether.asStateFlow()
+
+    /** Показать сообщение (например, от сканера QR). */
+    fun showMessage(text: String) { _message.value = text }
+
+    /** Окно «Мой QR» (кнопка на виджете): если комнаты нет — создаём её с сохранённым ником. */
+    private val _showQr = MutableStateFlow(false)
+    val showQr = _showQr.asStateFlow()
+    private var qrAfterJoin = false
+
+    fun requestMyQr() {
+        _openTogether.value++
+        if (client.room.value != null) { _showQr.value = true; return }
+        val nick = savedNick
+        if (!Validation.isValidNick(nick)) {
+            _message.value = "Введите ник и создайте комнату — потом покажем её QR"
+            return
+        }
+        qrAfterJoin = true
+        create(savedServer, nick, "")
+    }
+
+    fun dismissQr() { _showQr.value = false }
 
     /** Открыли ссылку-приглашение: ник уже знаем — сразу входим, иначе просим ввести ник. */
     fun openInvite(code: String) {
@@ -475,6 +507,59 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     val selectedOutput = session.outputs.selectedId
     fun currentOutput() = session.outputs.current()
     fun selectOutput(id: Int?) = session.outputs.select(id)
+
+    // ---------- Импорт из Spotify и SoundCloud ----------
+
+    data class ImportUi(
+        val link: String = "",
+        val running: Boolean = false,
+        val progress: io.github.glugchik.listentogether.sources.ImportProgress? = null,
+        val error: String? = null,
+        /** Готово: id нового плейлиста и строка для человека. */
+        val playlistId: String? = null,
+        val result: String? = null,
+    )
+
+    private val _import = MutableStateFlow<ImportUi?>(null)
+    val importUi = _import.asStateFlow()
+    private var importJob: Job? = null
+
+    fun openImport(prefill: String = "") { _import.value = ImportUi(link = prefill) }
+    fun setImportLink(text: String) { _import.value = _import.value?.copy(link = text.take(500), error = null) }
+    fun closeImport() { importJob?.cancel(); _import.value = null }
+
+    fun startImport() {
+        val ui = _import.value ?: return
+        val source = io.github.glugchik.listentogether.sources.ImportLinks.parse(ui.link)
+        if (source == null) {
+            _import.value = ui.copy(error = "Нужна ссылка на плейлист или альбом Spotify, плейлист SoundCloud или лайки SoundCloud")
+            return
+        }
+        _import.value = ui.copy(running = true, error = null, progress = null, result = null, playlistId = null)
+        importJob = viewModelScope.launch {
+            runCatching {
+                session.importer.run(source) { p -> _import.value = _import.value?.copy(progress = p) }
+            }.onSuccess { r ->
+                val saved = r.tracks.map { io.github.glugchik.listentogether.library.SavedTrack.from(it).copy(artworkUrl = artworkFor(it.trackId)) }
+                val id = if (saved.isEmpty()) null else session.library.importPlaylist(r.name, saved)
+                _import.value = _import.value?.copy(
+                    running = false,
+                    playlistId = id,
+                    result = when {
+                        saved.isEmpty() -> "Ни одной песни не нашлось"
+                        id == null -> "Не удалось создать плейлист (их уже слишком много)"
+                        else -> "Готово: «${r.name}» — ${saved.size} из ${r.total} ${tracksWord(r.total)}"
+                    },
+                )
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _import.value = _import.value?.copy(
+                    running = false,
+                    error = (e as? TrackUnavailableException)?.userMessage ?: "Не удалось импортировать. Проверьте ссылку и интернет",
+                )
+            }
+        }
+    }
 
     // ---------- Новая версия ----------
     val update = session.update

@@ -24,6 +24,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) handleIntent(intent)
+        prefetchScanner()
         setContent {
             val colors by viewModel.artworkColors.collectAsStateWithLifecycle()
             val room by viewModel.client.room.collectAsStateWithLifecycle()
@@ -57,9 +58,56 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             viewModel.handleShare(intent.getStringExtra(Intent.EXTRA_TEXT))
         }
+        // Кнопки виджета «Мой QR» и «Сканер».
+        when (intent?.action) {
+            ACTION_SHOW_QR -> viewModel.requestMyQr()
+            ACTION_SCAN_QR -> startQrScan()
+        }
         // Ссылка-приглашение в комнату: берём только код, ссылка строго проверяется в InviteLinks.
         if (intent?.action == Intent.ACTION_VIEW) {
             io.github.glugchik.listentogether.room.InviteLinks.parse(intent.dataString)?.let(viewModel::openInvite)
         }
+    }
+
+    /**
+     * Сканер QR из сервисов Google: камеру открывают они, нашему приложению разрешение CAMERA не нужно.
+     * Принимаем только ссылку-приглашение Unison (строгая проверка в InviteLinks).
+     */
+    fun startQrScan() {
+        // Любая ошибка внутри сканера Google — сообщение, а не падение приложения.
+        val started = runCatching {
+            val options = com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE)
+                .build()
+            com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(this, options).startScan()
+                .addOnSuccessListener { barcode ->
+                    val code = io.github.glugchik.listentogether.room.InviteLinks.parse(barcode.rawValue)
+                    if (code != null) viewModel.openInvite(code) else viewModel.showMessage("Это не QR-код комнаты Unison")
+                }
+                .addOnFailureListener { e ->
+                    val loading = (e as? com.google.mlkit.common.MlKitException)?.errorCode == com.google.mlkit.common.MlKitException.UNAVAILABLE
+                    viewModel.showMessage(
+                        if (loading) "Сканер ещё загружается из сервисов Google — попробуйте через минуту"
+                        else "Сканер не открылся. Можно навести обычную камеру на QR друга",
+                    )
+                    if (loading) prefetchScanner()
+                }
+        }
+        if (started.isFailure) viewModel.showMessage("Сканер недоступен на этом телефоне. Можно навести обычную камеру на QR друга")
+    }
+
+    /** Заранее скачать модуль сканера (один раз, тихо), чтобы он открывался с первого нажатия. */
+    private fun prefetchScanner() {
+        runCatching {
+            val request = com.google.android.gms.common.moduleinstall.ModuleInstallRequest.newBuilder()
+                .addApi(com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(this))
+                .build()
+            com.google.android.gms.common.moduleinstall.ModuleInstall.getClient(this).installModules(request)
+        }
+    }
+
+    companion object {
+        const val ACTION_SHOW_QR = "io.github.glugchik.listentogether.SHOW_QR"
+        const val ACTION_SCAN_QR = "io.github.glugchik.listentogether.SCAN_QR"
     }
 }

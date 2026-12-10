@@ -134,6 +134,17 @@ class Library(initial: LibraryData = LibraryData(), private val persist: (Librar
         return id
     }
 
+    /** Импорт: новый плейлист сразу с песнями (без повторов, не больше лимита). Если имя занято — «Имя (2)». */
+    fun importPlaylist(name: String, tracks: List<SavedTrack>): String? {
+        val base = cleanName(name) ?: return null
+        val names = _data.value.playlists.map { it.name }.toSet()
+        val unique = generateSequence(1) { it + 1 }.map { if (it == 1) base else "${base.take(MAX_NAME - 4)} ($it)" }.first { it !in names }
+        val id = createPlaylist(unique) ?: return null
+        val cleanTracks = tracks.mapNotNull(::clean).distinctBy { it.trackId }.take(MAX_PLAYLIST_TRACKS)
+        updatePlaylist(id) { it.copy(tracks = cleanTracks.map { t -> withKnownArtwork(t, _data.value) }) }
+        return id
+    }
+
     fun renamePlaylist(id: String, name: String) {
         val n = cleanName(name) ?: return
         updatePlaylist(id) { it.copy(name = n) }

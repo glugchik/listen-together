@@ -252,6 +252,9 @@ class AppSession(private val app: Application) {
         }
     }
 
+    /** Импорт плейлистов Spotify и SoundCloud. */
+    val importer by lazy { io.github.glugchik.listentogether.sources.PlaylistImporter(http, music) }
+
     /** Виджет на рабочем столе. */
     val widgets by lazy { io.github.glugchik.listentogether.widget.PlayerWidgetUpdater(app, this) }
 

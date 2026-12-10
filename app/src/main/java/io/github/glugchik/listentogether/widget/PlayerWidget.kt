@@ -119,8 +119,14 @@ class PlayerWidgetUpdater(private val app: Context, private val session: AppSess
         v.setOnClickPendingIntent(R.id.widget_play, action(WidgetActionReceiver.ACTION_TOGGLE, 2))
         v.setOnClickPendingIntent(R.id.widget_next, action(WidgetActionReceiver.ACTION_NEXT, 3))
         v.setOnClickPendingIntent(R.id.widget_fav, action(WidgetActionReceiver.ACTION_FAV, 4))
+        // «Мой QR» и «Сканер» открывают приложение — там окно с QR или камера-сканер.
+        v.setOnClickPendingIntent(R.id.widget_qr, openWith(MainActivity.ACTION_SHOW_QR, 6))
+        v.setOnClickPendingIntent(R.id.widget_scan, openWith(MainActivity.ACTION_SCAN_QR, 7))
         return v
     }
+
+    private fun openWith(name: String, code: Int): PendingIntent =
+        PendingIntent.getActivity(app, code, Intent(app, MainActivity::class.java).setAction(name), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     private fun action(name: String, code: Int): PendingIntent =
         PendingIntent.getBroadcast(app, code, Intent(app, WidgetActionReceiver::class.java).setAction(name), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)

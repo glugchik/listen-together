@@ -17,6 +17,7 @@ desugarJdkLibs = "2.1.5"
 coil = "3.6.3"
 palette = "1.1.0"
 zxing = "3.5.4"
+codeScanner = "16.1.0"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
@@ -45,6 +46,8 @@ androidx-security-crypto = { module = "androidx.security:security-crypto", versi
 junit = { module = "junit:junit", version.ref = "junit" }
 # только рисование QR-кода (текст → квадратики), без сети и разрешений
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
+# сканер QR из сервисов Google: камеру открывают они, нашему приложению разрешение CAMERA не нужно
+play-services-code-scanner = { module = "com.google.android.gms:play-services-code-scanner", version.ref = "codeScanner" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
