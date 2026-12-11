@@ -361,7 +361,25 @@ class MusicSource(
         invalidate(trackId)
     }
 
+    /** Запросы, которые уже идут: если ту же песню просят ещё раз (очередь, плеер, подготовка) — ждём тот же ответ. */
+    private val inFlight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<PlayableStream>>()
+
     private suspend fun resolveOnce(trackId: String): PlayableStream {
+        val key = "$trackId|${quality()}"
+        val mine = kotlinx.coroutines.CompletableDeferred<PlayableStream>()
+        val running = inFlight.putIfAbsent(key, mine)
+        if (running != null) return running.await()
+        return try {
+            resolveFresh(trackId).also { mine.complete(it) }
+        } catch (e: Throwable) {
+            mine.completeExceptionally(e)
+            throw e
+        } finally {
+            inFlight.remove(key, mine)
+        }
+    }
+
+    private suspend fun resolveFresh(trackId: String): PlayableStream {
         val q = quality()
         val key = "$trackId|$q"
         synchronized(cache) { cache[key] }?.takeIf { System.currentTimeMillis() - it.at < CACHE_MS }?.let {
@@ -394,8 +412,20 @@ class MusicSource(
                     isOriginalTrack = s.audioTrackType == null || s.audioTrackType == AudioTrackType.ORIGINAL,
                 )
             }
-        // Сначала — звук, который ещё не ломался; если ломалось всё, пробуем любой заново.
-        val chosen = (StreamSelector.choose(all.filter { kindOf(it) !in avoid }, q) ?: StreamSelector.choose(all, q))
+        // Сначала — звук, который ещё не ломался.
+        val fresh = StreamSelector.choose(all.filter { kindOf(it) !in avoid }, q)
+        // Отдельного звука нет (или весь ломался) — последний запасной вариант: звук из обычного видео (чуть больше трафика).
+        if (fresh == null && MUXED !in avoid) {
+            muxedStream(info)?.let { stream ->
+                synchronized(chosenKind) { chosenKind[trackId] = MUXED }
+                synchronized(labels) { labels[trackId] = "Звук из видео" }
+                pickImage(info.thumbnails, targetPx = 720)?.let { synchronized(artworkCache) { artworkCache[trackId] = it } }
+                rememberRelated(trackId, id.service, info)
+                synchronized(cache) { cache[key] = Cached(stream, System.currentTimeMillis()) }
+                return stream
+            }
+        }
+        val chosen = (fresh ?: StreamSelector.choose(all, q))
             ?: throw TrackUnavailableException("У этого трека нет подходящего звука", canSubstitute = true)
         synchronized(chosenKind) { chosenKind[trackId] = kindOf(chosen) }
         synchronized(labels) { labels[trackId] = StreamSelector.label(chosen) }
@@ -412,6 +442,18 @@ class MusicSource(
     }
 
     private fun kindOf(c: StreamSelector.Candidate) = "${c.format}/${c.delivery}/${c.bitrate}"
+
+    /** Видео со звуком самого маленького размера (обычный файл лучше HLS). */
+    private fun muxedStream(info: StreamInfo): PlayableStream? {
+        val v = info.videoStreams
+            .filter { it.isUrl && !it.isVideoOnly && it.deliveryMethod in setOf(DeliveryMethod.PROGRESSIVE_HTTP, DeliveryMethod.HLS) }
+            .minWithOrNull(compareBy({ if (it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP) 0 else 1 }, { it.resolution.filter(Char::isDigit).toIntOrNull() ?: 9999 }))
+            ?: return null
+        return PlayableStream(
+            uri = Uri.parse(v.content),
+            mimeType = if (v.deliveryMethod == DeliveryMethod.HLS) MimeTypes.APPLICATION_M3U8 else null,
+        )
+    }
 
     private val labels = object : LinkedHashMap<String, String>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 100
@@ -499,6 +541,7 @@ class MusicSource(
     private companion object {
         const val CACHE_MS = 60 * 60 * 1000L
         const val RESOLVE_ATTEMPTS = 3
+        const val MUXED = "muxed"
         val RETRY_DELAYS_MS = longArrayOf(700, 1800, 0)
     }
 }

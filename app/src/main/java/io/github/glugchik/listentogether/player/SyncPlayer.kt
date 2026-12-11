@@ -218,6 +218,7 @@ class SyncPlayer(
             if (loadingItemId != current.id) load(current.id, current.trackId)
             return
         }
+        prefetchNext(state)
 
         val shared = sharedNow()
         if (shared == null) {
@@ -307,7 +308,9 @@ class SyncPlayer(
         scope.launch {
             val track = room.value?.current?.takeIf { it.id == itemId }
             val meta = track?.let { TrackMeta(it.title, it.artist, it.durationMs) }
+            val started = android.os.SystemClock.elapsedRealtime()
             val result = runCatching { source.resolve(trackId, meta) }
+            if (BuildConfig.DEBUG) Log.d(TAG, "resolve $trackId took ${android.os.SystemClock.elapsedRealtime() - started}ms ok=${result.isSuccess}")
             if (loadingItemId != itemId) return@launch
             val stream = result.getOrElse { e ->
                 val ex = e as? TrackUnavailableException
@@ -347,6 +350,27 @@ class SyncPlayer(
         }
     }
 
+    /** Для какой следующей песни уже приготовили ссылку на звук. */
+    private var prefetchedFor: String? = null
+
+    /**
+     * За ~30 секунд до конца песни заранее узнаём ссылку на звук следующей: она включится сразу,
+     * а если с ней что-то не так (сбой, недоступна) — повторы и подбор замены пройдут, пока играет эта.
+     * Это один небольшой запрос, сама песня заранее не скачивается.
+     */
+    private fun prefetchNext(state: RoomState) {
+        val next = state.queue.firstOrNull() ?: return
+        if (next.id == prefetchedFor) return
+        val dur = player.duration
+        if (dur <= 0 || dur - player.currentPosition > PREFETCH_BEFORE_END_MS) return
+        prefetchedFor = next.id
+        if (BuildConfig.DEBUG) Log.d(TAG, "prefetch ${next.trackId}")
+        scope.launch {
+            runCatching { source.resolve(next.trackId, TrackMeta(next.title, next.artist, next.durationMs)) }
+                .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "prefetch failed", it) }
+        }
+    }
+
     /** Перемотка; во время игры — с упреждением на время самой перемотки. */
     private fun seekTo(positionMs: Long, now: Long, playing: Boolean, learn: Boolean = true) {
         val target = if (playing) positionMs + seekLead.leadMs else positionMs
@@ -374,6 +398,7 @@ class SyncPlayer(
         /** Сколько раз сами повторяем загрузку песни, прежде чем сдаться. */
         const val MAX_AUTO_RETRIES = 3
         const val RETRY_PAUSE_MS = 2500L
+        const val PREFETCH_BEFORE_END_MS = 30_000L
         val NETWORK_ERRORS = setOf(
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
