@@ -19,6 +19,7 @@ import io.github.glugchik.listentogether.BuildConfig
 import io.github.glugchik.listentogether.room.ClockSync
 import io.github.glugchik.listentogether.room.RoomState
 import io.github.glugchik.listentogether.sources.NewPipeDownloader
+import io.github.glugchik.listentogether.sources.TrackMeta
 import io.github.glugchik.listentogether.sources.TrackSource
 import io.github.glugchik.listentogether.sources.TrackUnavailableException
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +52,8 @@ class SyncPlayer(
     private val source: TrackSource,
     http: OkHttpClient,
     private val onTrackEnded: (itemId: String) -> Unit,
+    /** Трек так и не заиграл после всех попыток (одному — переходим к следующему). */
+    private val onUnplayable: (itemId: String, message: String) -> Unit = { _, _ -> },
 ) {
     /** Трек не загрузился у этого участника. */
     data class LoadError(val itemId: String, val message: String)
@@ -118,18 +121,39 @@ class SyncPlayer(
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 val itemId = loadedItemId ?: return
-                _loadError.value = LoadError(itemId, "Не удалось воспроизвести трек")
-                // YouTube иногда отвечает 403 на ссылку звука посреди песни — новая ссылка обычно помогает.
-                // Повторяем сами один раз на песню; если и это не помогло — человек увидит ошибку и кнопку «Повторить».
-                if (isExpiredLink(error) && autoRetried.add(itemId)) retry()
+                val trackId = room.value?.current?.takeIf { it.id == itemId }?.trackId
+                if (BuildConfig.DEBUG) Log.w(TAG, "playback error ${error.errorCodeName}", error)
+                // Повторяем сами: устаревшая ссылка YouTube (403) — просто берём новую;
+                // другая ошибка (звук не читается) — берём новую ссылку и другой формат звука.
+                // Позиция не теряется: после загрузки плеер сам встанет на нужное место.
+                if (useRetry(itemId)) {
+                    if (trackId != null) { if (isExpiredLink(error)) source.invalidate(trackId) else source.markBroken(trackId) }
+                    player.stop()
+                    loadedItemId = null
+                    return
+                }
+                giveUp(itemId, "Не удалось воспроизвести трек", skippable = error.errorCode !in NETWORK_ERRORS)
             }
         })
     }
 
-    /** Песни, для которых уже был автоповтор (чтобы не повторять бесконечно). */
-    private val autoRetried = java.util.Collections.newSetFromMap(object : java.util.LinkedHashMap<String, Boolean>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > 50
-    })
+    /** Сколько автоповторов уже было у песни (чтобы не повторять бесконечно). */
+    private val retries = object : java.util.LinkedHashMap<String, Int>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?) = size > 50
+    }
+
+    private fun useRetry(itemId: String): Boolean {
+        val n = retries[itemId] ?: 0
+        if (n >= MAX_AUTO_RETRIES) return false
+        retries[itemId] = n + 1
+        return true
+    }
+
+    /** [skippable] = false — нет интернета: пропускать бессмысленно, следующая песня не загрузится так же. */
+    private fun giveUp(itemId: String, message: String, skippable: Boolean = true) {
+        _loadError.value = LoadError(itemId, message)
+        if (skippable) onUnplayable(itemId, message)
+    }
 
     private fun isExpiredLink(error: PlaybackException): Boolean {
         var e: Throwable? = error
@@ -144,6 +168,7 @@ class SyncPlayer(
     fun retry() {
         val itemId = _loadError.value?.itemId ?: return
         _loadError.value = null
+        retries.remove(itemId)
         room.value?.current?.trackId?.let(source::invalidate)
         if (loadedItemId == itemId) loadedItemId = null
     }
@@ -280,18 +305,27 @@ class SyncPlayer(
         _loading.value = true
         player.stop()
         scope.launch {
-            val result = runCatching { source.resolve(trackId) }
+            val track = room.value?.current?.takeIf { it.id == itemId }
+            val meta = track?.let { TrackMeta(it.title, it.artist, it.durationMs) }
+            val result = runCatching { source.resolve(trackId, meta) }
             if (loadingItemId != itemId) return@launch
-            loadingItemId = null
-            _loading.value = false
             val stream = result.getOrElse { e ->
-                val msg = (e as? TrackUnavailableException)?.userMessage ?: "Не удалось получить трек"
+                val ex = e as? TrackUnavailableException
                 if (BuildConfig.DEBUG) Log.w(TAG, "resolve failed", e)
-                _loadError.value = LoadError(itemId, msg)
+                // Сбой сети или сервиса — ещё пара попыток с паузой, индикатор загрузки продолжает крутиться.
+                if ((ex == null || ex.transient) && useRetry(itemId)) {
+                    delay(RETRY_PAUSE_MS)
+                    if (loadingItemId == itemId && room.value?.current?.id == itemId) { loadingItemId = null; load(itemId, trackId) }
+                    return@launch
+                }
+                loadingItemId = null
+                _loading.value = false
+                giveUp(itemId, ex?.userMessage ?: "Не удалось получить трек", skippable = ex?.cause !is java.io.IOException)
                 return@launch
             }
+            loadingItemId = null
+            _loading.value = false
             // Название и обложка — для уведомления, экрана блокировки и Bluetooth-магнитол.
-            val track = room.value?.current?.takeIf { it.id == itemId }
             val metadata = MediaMetadata.Builder()
                 .setTitle(track?.title)
                 .setArtist(track?.artist)
@@ -337,5 +371,12 @@ class SyncPlayer(
         const val TICK_MS = 250L
         const val SETTLE_AFTER_SEEK_MS = 700L
         const val LOCAL_SEEK_THRESHOLD_MS = 250L
+        /** Сколько раз сами повторяем загрузку песни, прежде чем сдаться. */
+        const val MAX_AUTO_RETRIES = 3
+        const val RETRY_PAUSE_MS = 2500L
+        val NETWORK_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        )
     }
 }

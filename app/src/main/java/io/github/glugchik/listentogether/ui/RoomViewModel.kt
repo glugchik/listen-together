@@ -192,6 +192,7 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         session.checkForUpdates()
+        viewModelScope.launch { session.notices.collect { _message.value = it } }
         // Комната создана по кнопке «Мой QR» — сразу показываем её QR.
         viewModelScope.launch {
             client.room.collect { r -> if (r != null && qrAfterJoin) { qrAfterJoin = false; _showQr.value = true } }

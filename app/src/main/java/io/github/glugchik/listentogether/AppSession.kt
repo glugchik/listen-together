@@ -293,7 +293,19 @@ class AppSession(private val app: Application) {
         source = music,
         http = http,
         onTrackEnded = { itemId -> if (inRoom) client.next(itemId) else local.next(itemId, auto = true) },
+        onUnplayable = { itemId, message ->
+            // Слушаем одни — не останавливаемся на сломанной песне, а идём дальше (в комнате решает хост/все: кнопка «Повторить»).
+            if (!inRoom) {
+                val title = local.state.value?.current?.takeIf { it.id == itemId }?.title
+                _notices.tryEmit(if (title != null) "«${title.take(40)}» не играет ($message) — включаю следующую" else "$message — включаю следующую")
+                local.next(itemId, auto = true)
+            }
+        },
     ).also { it.start() }
+
+    /** Короткие сообщения для экрана (например, «песня не играет — включаю следующую»). */
+    private val _notices = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val notices: kotlinx.coroutines.flow.SharedFlow<String> = _notices
 
     val imageLoader = ImageLoader(app)
 

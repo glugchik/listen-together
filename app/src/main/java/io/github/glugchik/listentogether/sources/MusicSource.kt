@@ -240,7 +240,14 @@ class MusicSource(
         val trackId = when (result.service) {
             MusicService.YOUTUBE -> TrackId.youtube(YoutubeStreamLinkHandlerFactory.getInstance().getId(result.url))
             MusicService.SOUNDCLOUD -> {
-                val info = wrapErrors { StreamInfo.getInfo(ServiceList.SoundCloud, result.url) }
+                val info = try {
+                    wrapErrors { StreamInfo.getInfo(ServiceList.SoundCloud, result.url) }
+                } catch (e: TrackUnavailableException) {
+                    // Песня только по подписке SoundCloud Go+ (или скрыта) — берём ту же песню с YouTube Music,
+                    // название и исполнитель остаются как на SoundCloud.
+                    if (!e.canSubstitute) throw e
+                    return@withContext substituteFor(result) ?: throw e
+                }
                 TrackId.soundcloud(info.id)
             }
         } ?: throw TrackUnavailableException("Не удалось распознать трек")
@@ -254,6 +261,14 @@ class MusicSource(
             artist = result.artist?.take(100),
             durationMs = result.durationMs,
         )
+    }
+
+    /** Та же песня на YouTube Music для песни из поиска SoundCloud, которую нельзя слушать. */
+    private suspend fun substituteFor(result: SearchResult): TrackInput? {
+        // У песен по подписке SoundCloud показывает длительность отрывка (30 с) — по ней не сравниваем.
+        val dur = result.durationMs?.takeIf { it > 35_000 }
+        val sub = findSubstituteInput("", TrackMeta(result.title, result.artist, dur)) ?: return null
+        return sub.copy(title = result.title.take(200), artist = result.artist?.take(100) ?: sub.artist)
     }
 
     /** Трек по ссылке из «Поделиться»: узнаём название, исполнителя и длительность. */
@@ -276,12 +291,81 @@ class MusicSource(
         )
     }
 
-    override suspend fun resolve(trackId: String): PlayableStream = withContext(Dispatchers.IO) {
+    override suspend fun resolve(trackId: String, meta: TrackMeta?): PlayableStream = withContext(Dispatchers.IO) {
         if (trackId == TestTrack.TRACK_ID) return@withContext TestTrack.stream
+        // Уже знаем, что этот трек не играет, и нашли замену — сразу её.
+        synchronized(substitutes) { substitutes[trackId] }?.let { sub ->
+            runCatching { return@withContext resolveWithRetry(sub) }
+        }
+        try {
+            resolveWithRetry(trackId)
+        } catch (e: TrackUnavailableException) {
+            // Сам трек не открылся (недоступен в стране, только по подписке, удалён, нет звука) —
+            // ищем ту же песню на YouTube Music. Название и исполнитель остаются прежними.
+            if (meta == null || !e.canSubstitute) throw e
+            val sub = findSubstitute(trackId, meta) ?: throw e
+            val stream = runCatching { resolveWithRetry(sub) }.getOrElse { throw e }
+            synchronized(substitutes) { substitutes[trackId] = sub }
+            synchronized(labels) { labels[trackId] = (labels[sub] ?: "") + " · замена" }
+            artworkUrl(sub)?.let { synchronized(artworkCache) { artworkCache.putIfAbsent(trackId, it) } }
+            stream
+        }
+    }
+
+    /** Временные сбои (сеть, YouTube тормозит) — повторяем до 3 раз с паузой. */
+    private suspend fun resolveWithRetry(trackId: String): PlayableStream {
+        var last: TrackUnavailableException? = null
+        for (attempt in 0 until RESOLVE_ATTEMPTS) {
+            try {
+                return resolveOnce(trackId)
+            } catch (e: TrackUnavailableException) {
+                if (!e.transient) throw e
+                last = e
+                kotlinx.coroutines.delay(RETRY_DELAYS_MS[attempt])
+            }
+        }
+        throw last!!
+    }
+
+    private val substitutes = object : LinkedHashMap<String, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 100
+    }
+
+    /** Та же песня на YouTube Music (другая загрузка): близкая длительность, то же название. */
+    private suspend fun findSubstitute(trackId: String, meta: TrackMeta): String? = findSubstituteInput(trackId, meta)?.trackId
+
+    private suspend fun findSubstituteInput(trackId: String, meta: TrackMeta): TrackInput? {
+        val want = ForeignTrack(meta.title, meta.artist, meta.durationMs)
+        val q = listOfNotNull(mainArtist(meta.artist), LyricsQuery.cleanTitle(meta.title, meta.artist)).joinToString(" ")
+        val found = runCatching { search(MusicService.YOUTUBE, q) }.getOrNull() ?: return null
+        val candidates = found.filter { r -> runCatching { toTrackInputId(r) }.getOrNull() != trackId }
+        val hit = TrackMatcher.best(candidates, want) ?: return null
+        return runCatching { toTrackInput(hit) }.getOrNull()?.takeIf { it.trackId != trackId }
+    }
+
+    private fun toTrackInputId(r: SearchResult): String? =
+        if (r.service == MusicService.YOUTUBE) YoutubeStreamLinkHandlerFactory.getInstance().getId(r.url)?.let { TrackId.youtube(it)?.toString() } else null
+
+    /** Звук, который не проигрался, — больше не выбираем (для этого трека). */
+    private val broken = object : LinkedHashMap<String, MutableSet<String>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableSet<String>>?) = size > 100
+    }
+    private val chosenKind = object : LinkedHashMap<String, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 100
+    }
+
+    override fun markBroken(trackId: String) {
+        val real = synchronized(substitutes) { substitutes[trackId] } ?: trackId
+        val kind = synchronized(chosenKind) { chosenKind[real] } ?: return
+        synchronized(broken) { broken.getOrPut(real) { mutableSetOf() }.add(kind) }
+        invalidate(trackId)
+    }
+
+    private suspend fun resolveOnce(trackId: String): PlayableStream {
         val q = quality()
         val key = "$trackId|$q"
         synchronized(cache) { cache[key] }?.takeIf { System.currentTimeMillis() - it.at < CACHE_MS }?.let {
-            return@withContext it.stream
+            return it.stream
         }
         val id = TrackId.parse(trackId) ?: throw TrackUnavailableException("Неверный трек")
         val svc = service(id.service)
@@ -289,8 +373,8 @@ class MusicSource(
         val info = wrapErrors { StreamInfo.getInfo(svc, url) }
 
         val streams = info.audioStreams.filter { it.isUrl }
-        val chosen = StreamSelector.choose(
-            streams.mapIndexed { i, s ->
+        val avoid = synchronized(broken) { broken[trackId]?.toSet() }.orEmpty()
+        val all = streams.mapIndexed { i, s ->
                 StreamSelector.Candidate(
                     index = i,
                     format = when (s.format) {
@@ -309,9 +393,11 @@ class MusicSource(
                     bitrate = if (s.averageBitrate > 0) s.averageBitrate * 1000 else s.bitrate.coerceAtLeast(0),
                     isOriginalTrack = s.audioTrackType == null || s.audioTrackType == AudioTrackType.ORIGINAL,
                 )
-            },
-            q,
-        ) ?: throw TrackUnavailableException("У этого трека нет подходящего звука")
+            }
+        // Сначала — звук, который ещё не ломался; если ломалось всё, пробуем любой заново.
+        val chosen = (StreamSelector.choose(all.filter { kindOf(it) !in avoid }, q) ?: StreamSelector.choose(all, q))
+            ?: throw TrackUnavailableException("У этого трека нет подходящего звука", canSubstitute = true)
+        synchronized(chosenKind) { chosenKind[trackId] = kindOf(chosen) }
         synchronized(labels) { labels[trackId] = StreamSelector.label(chosen) }
 
         pickImage(info.thumbnails, targetPx = 720)?.let { synchronized(artworkCache) { artworkCache[trackId] = it } }
@@ -322,8 +408,10 @@ class MusicSource(
             mimeType = if (chosen.delivery == StreamSelector.Delivery.HLS) MimeTypes.APPLICATION_M3U8 else null,
         )
         synchronized(cache) { cache[key] = Cached(stream, System.currentTimeMillis()) }
-        stream
+        return stream
     }
+
+    private fun kindOf(c: StreamSelector.Candidate) = "${c.format}/${c.delivery}/${c.bitrate}"
 
     private val labels = object : LinkedHashMap<String, String>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 100
@@ -393,23 +481,25 @@ class MusicSource(
     } catch (e: TrackUnavailableException) {
         throw e
     } catch (e: GeographicRestrictionException) {
-        throw TrackUnavailableException("Трек недоступен в вашей стране", e)
+        throw TrackUnavailableException("Трек недоступен в вашей стране", e, canSubstitute = true)
     } catch (e: AgeRestrictedContentException) {
-        throw TrackUnavailableException("Трек с ограничением 18+, его нельзя воспроизвести", e)
+        throw TrackUnavailableException("Трек с ограничением 18+, его нельзя воспроизвести", e, canSubstitute = true)
     } catch (e: PaidContentException) {
-        throw TrackUnavailableException("Трек платный", e)
+        throw TrackUnavailableException("Трек платный", e, canSubstitute = true)
     } catch (e: ContentNotAvailableException) {
-        throw TrackUnavailableException("Трек недоступен", e)
+        throw TrackUnavailableException("Трек недоступен", e, canSubstitute = true)
     } catch (e: ReCaptchaException) {
         throw TrackUnavailableException("YouTube временно ограничил запросы. Попробуйте позже", e)
     } catch (e: IOException) {
-        throw TrackUnavailableException("Нет связи с сервисом. Проверьте интернет", e)
+        throw TrackUnavailableException("Нет связи с сервисом. Проверьте интернет", e, transient = true)
     } catch (e: Exception) {
-        throw TrackUnavailableException("Не удалось получить трек", e)
+        throw TrackUnavailableException("Не удалось получить трек", e, transient = true, canSubstitute = true)
     }
 
     private companion object {
         const val CACHE_MS = 60 * 60 * 1000L
+        const val RESOLVE_ATTEMPTS = 3
+        val RETRY_DELAYS_MS = longArrayOf(700, 1800, 0)
     }
 }
 
