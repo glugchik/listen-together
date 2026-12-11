@@ -272,6 +272,12 @@ class MusicSource(
     }
 
     /** Трек по ссылке из «Поделиться»: узнаём название, исполнителя и длительность. */
+    /** Обложка, пришедшая в ссылке на песню (только с разрешённых адресов). */
+    fun rememberArtwork(trackId: String, url: String) {
+        if (!Artwork.isAllowed(url)) return
+        synchronized(artworkCache) { if (artworkCache[trackId] == null) artworkCache[trackId] = url }
+    }
+
     suspend fun toTrackInput(link: SharedLink): TrackInput = withContext(Dispatchers.IO) {
         val (svc, url) = when (link) {
             is SharedLink.YouTube -> ServiceList.YouTube to "https://www.youtube.com/watch?v=${link.videoId}"

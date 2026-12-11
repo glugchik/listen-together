@@ -254,6 +254,50 @@ describe('server: синхронизация', () => {
   });
 });
 
+describe('server: реакции', () => {
+  it('реакция приходит всем в комнате, с id отправителя', async () => {
+    await setup();
+    const { host, guests } = await room(1);
+    const g = guests[0]!;
+    g.c.send({ type: 'react', emoji: 'fire' });
+    const atHost = await host.next('reaction');
+    expect(atHost).toEqual({ type: 'reaction', memberId: g.id, emoji: 'fire' });
+    expect((await g.c.next('reaction')).emoji).toBe('fire');
+  });
+
+  it('только из списка: произвольный текст и лишние поля отбрасываются', async () => {
+    await setup();
+    const { host } = await room(0);
+    host.send({ type: 'react', emoji: '<b>hi</b>' });
+    expect((await host.next('error')).code).toBe('invalid_message');
+    host.send({ type: 'react', emoji: 'heart', text: 'x' });
+    expect((await host.next('error')).code).toBe('invalid_message');
+  });
+
+  it('без комнаты реагировать нельзя', async () => {
+    await setup();
+    const c = await client();
+    c.send({ type: 'react', emoji: 'clap' });
+    expect((await c.next('error')).code).toBe('not_in_room');
+  });
+
+  it('засыпать комнату реакциями нельзя: лишние молча пропускаются, соединение живо', async () => {
+    await setup();
+    const { host, guests } = await room(1);
+    const g = guests[0]!.c;
+    let got = 0;
+    g.ws.on('message', (raw) => {
+      if ((JSON.parse(String(raw)) as { type: string }).type === 'reaction') got += 1;
+    });
+    for (let i = 0; i < 12; i++) host.send({ type: 'react', emoji: 'laugh' });
+    await host.settledState();
+    await g.settledState();
+    expect(got).toBeGreaterThan(0);
+    expect(got).toBeLessThanOrEqual(6);
+    expect(host.closed).toBeNull();
+  });
+});
+
 describe('server: роли', () => {
   it('kick: гостя выкидывает, он может зайти снова', async () => {
     await setup();

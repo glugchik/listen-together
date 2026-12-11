@@ -54,6 +54,10 @@ export const trackSchema = z.strictObject({
   durationMs: z.number().int().min(1).max(MAX_POSITION_MS).optional(),
 });
 
+/** Реакции, которые можно отправить в комнате. Клиент сам рисует эмодзи по этому названию. */
+export const REACTIONS = ['fire', 'heart', 'laugh', 'clap', 'wow'] as const;
+export type Reaction = (typeof REACTIONS)[number];
+
 export const clientMessageSchema = z.discriminatedUnion('type', [
   // Комнаты
   z.strictObject({ type: z.literal('create'), nick: safeText(MAX_NICK_LENGTH), password: password.optional() }),
@@ -90,6 +94,9 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('ban'), hostToken, memberId: id }),
   z.strictObject({ type: z.literal('transfer_host'), hostToken, memberId: id }),
   z.strictObject({ type: z.literal('set_control_mode'), hostToken, mode: z.enum(['all', 'host']) }),
+
+  // Реакция в комнате: только из короткого списка (никакого произвольного текста).
+  z.strictObject({ type: z.literal('react'), emoji: z.enum(REACTIONS) }),
 ]);
 
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
@@ -165,5 +172,6 @@ export type ServerMessage =
   | { type: 'host_token'; hostToken: string }
   | { type: 'host_revoked' }
   | { type: 'left' }
+  | { type: 'reaction'; memberId: string; emoji: Reaction }
   | { type: 'kicked'; reason: 'kicked' | 'banned' }
   | { type: 'error'; code: ErrorCode; for?: string };

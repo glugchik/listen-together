@@ -46,6 +46,8 @@ import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import io.github.glugchik.listentogether.sources.SearchResult
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -393,6 +395,59 @@ class AppSession(private val app: Application) {
             SyncMath.expectedPosition(state, client.clock.serverNow(localClock()))
         } else {
             player.exoPlayer.currentPosition // одному главный — сам плеер
+        }
+    }
+
+    // ---------- Таймер сна ----------
+
+    private val _sleep = MutableStateFlow<io.github.glugchik.listentogether.player.SleepTimer?>(null)
+    /** Включённый таймер сна или null. */
+    val sleepTimer: StateFlow<io.github.glugchik.listentogether.player.SleepTimer?> = _sleep
+    private var sleepJob: Job? = null
+
+    /** Выключить музыку через [minutes] минут. */
+    fun startSleepTimer(minutes: Int) =
+        runSleep(io.github.glugchik.listentogether.player.SleepTimer(endAtElapsed = android.os.SystemClock.elapsedRealtime() + minutes * 60_000L))
+
+    /** Выключить после текущей песни. */
+    fun sleepAfterThisTrack() {
+        val id = active.value?.current?.id ?: return
+        runSleep(io.github.glugchik.listentogether.player.SleepTimer(endOfTrack = true, trackItemId = id))
+    }
+
+    fun cancelSleepTimer() {
+        sleepJob?.cancel()
+        sleepJob = null
+        _sleep.value = null
+        player.exoPlayer.volume = 1f
+    }
+
+    private fun runSleep(timer: io.github.glugchik.listentogether.player.SleepTimer) {
+        sleepJob?.cancel()
+        player.exoPlayer.volume = 1f
+        _sleep.value = timer
+        sleepJob = scope.launch {
+            while (true) {
+                val p = player.exoPlayer
+                val remaining: Long = if (timer.endOfTrack) {
+                    // Песня сменилась (закончилась или переключили) — пора.
+                    if (active.value?.current?.id != timer.trackItemId) 0L
+                    else if (p.duration > 0) p.duration - p.currentPosition else Long.MAX_VALUE
+                } else {
+                    timer.endAtElapsed!! - android.os.SystemClock.elapsedRealtime()
+                }
+                if (remaining <= 0) break
+                // Затихаем только пока музыка правда играет (на паузе громкость не трогаем).
+                if (p.isPlaying) p.volume = io.github.glugchik.listentogether.player.SleepFade.volume(remaining)
+                delay(if (remaining < io.github.glugchik.listentogether.player.SleepFade.FADE_MS) 100L else 1000L)
+            }
+            // Одному — пауза. В комнате пауза остановила бы музыку всем, поэтому выходим из комнаты: тихо станет только у тебя.
+            if (inRoom) client.leave() else pause()
+            _sleep.value = null
+            sleepJob = null
+            delay(400) // дать паузе сработать, потом вернуть громкость на следующий раз
+            player.exoPlayer.volume = 1f
+            _notices.tryEmit("Таймер сна: музыка выключена")
         }
     }
 

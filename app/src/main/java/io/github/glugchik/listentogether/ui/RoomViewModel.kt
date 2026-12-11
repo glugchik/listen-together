@@ -162,6 +162,8 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- «Поделиться → Unison» ----------
 
     fun handleShare(text: String?) {
+        // Ссылка на песню из Unison (https://<сервер>/t/...) — сразу играем.
+        io.github.glugchik.listentogether.sources.SongLinks.findIn(text)?.let { openSongLink(it); return }
         val link = ShareLinks.parse(text)
         // Поделились плейлистом Spotify / SoundCloud — предлагаем импорт.
         if (link == null && io.github.glugchik.listentogether.sources.ImportLinks.parse(text) != null) {
@@ -175,6 +177,28 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         }
         // В комнате — в очередь комнаты, иначе — в свою очередь.
         addShared(link)
+    }
+
+    /**
+     * Открыли ссылку на песню Unison. Название и исполнитель уже в ссылке — песня играет сразу, без лишних запросов.
+     * Одному — играет сейчас; в комнате — в общую очередь.
+     */
+    fun openSongLink(link: io.github.glugchik.listentogether.sources.SongLink) {
+        link.artworkUrl?.let { music.rememberArtwork(link.trackId, it) }
+        viewModelScope.launch {
+            val id = io.github.glugchik.listentogether.sources.TrackId.parse(link.trackId) ?: return@launch
+            val input = if (link.title != null) {
+                io.github.glugchik.listentogether.room.TrackInput(link.trackId, link.title, link.artist)
+            } else {
+                // Ссылку собрали вручную без названия: у YouTube узнаём его сами.
+                (if (id.service == io.github.glugchik.listentogether.sources.MusicService.YOUTUBE)
+                    runCatching { music.toTrackInput(SharedLink.YouTube(id.id)) }.getOrNull() else null)
+                    ?: io.github.glugchik.listentogether.room.TrackInput(link.trackId, "Песня", link.artist)
+            }
+            val wasEmpty = active.value?.current == null
+            session.playTrack(input)
+            toast(if (session.inRoom && !wasEmpty) "Добавлено в очередь комнаты: ${input.title}" else "Сейчас играет: ${input.title}")
+        }
     }
 
     private fun addShared(link: SharedLink) {
@@ -550,6 +574,11 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     val selectedOutput = session.outputs.selectedId
     fun currentOutput() = session.outputs.current()
     fun selectOutput(id: Int?) = session.outputs.select(id)
+
+    val sleepTimer = session.sleepTimer
+    fun startSleepTimer(minutes: Int) = session.startSleepTimer(minutes)
+    fun sleepAfterThisTrack() = session.sleepAfterThisTrack()
+    fun cancelSleepTimer() = session.cancelSleepTimer()
 
     // ---------- Импорт из Spotify и SoundCloud ----------
 

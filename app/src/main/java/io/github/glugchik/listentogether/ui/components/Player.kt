@@ -269,6 +269,11 @@ fun NowPlayingScreen(
     /** Где сейчас играет звук (телефон, наушники, колонка). */
     output: io.github.glugchik.listentogether.player.OutputDevice? = null,
     onOpenOutputs: () -> Unit = {},
+    /** Включён ли таймер сна (луна подсвечивается). */
+    sleepActive: Boolean = false,
+    onOpenSleep: () -> Unit = {},
+    /** В комнате — отправить реакцию; одному — null (ряда реакций нет). */
+    onReact: ((String) -> Unit)? = null,
 ) {
     BackHandler(onBack = onCollapse)
     val scheme = MaterialTheme.colorScheme
@@ -302,6 +307,7 @@ fun NowPlayingScreen(
                 IconButton(onClick = onCollapse) {
                     Icon(painterResource(R.drawable.ic_expand_more), contentDescription = "Свернуть")
                 }
+                Spacer(Modifier.width(48.dp))
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         if (roomCode == null && extras?.contextName != null) "ИГРАЕТ ИЗ" else "СЕЙЧАС ИГРАЕТ",
@@ -313,6 +319,14 @@ fun NowPlayingScreen(
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                // Таймер сна: луна; когда включён — цветная.
+                IconButton(onClick = onOpenSleep) {
+                    Icon(
+                        painterResource(R.drawable.ic_bedtime),
+                        contentDescription = if (sleepActive) "Таймер сна включён" else "Таймер сна",
+                        tint = if (sleepActive) scheme.primary else scheme.onSurfaceVariant,
                     )
                 }
                 // Где играет музыка (справа вверху): значок телефона, наушников или Bluetooth. Нажмите — выбрать.
@@ -369,6 +383,10 @@ fun NowPlayingScreen(
                 }
             }
 
+            if (onReact != null) {
+                Spacer(Modifier.height(10.dp))
+                ReactionBar(onReact)
+            }
             // Ряд действий: все пять помещаются на экране, без прокрутки вбок.
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

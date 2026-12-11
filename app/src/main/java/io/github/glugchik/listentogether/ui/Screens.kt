@@ -162,6 +162,8 @@ private fun MainScreenContent(vm: RoomViewModel) {
     val outputs by vm.outputDevices.collectAsStateWithLifecycle()
     val selectedOutput by vm.selectedOutput.collectAsStateWithLifecycle()
     var outputPicker by remember { mutableStateOf(false) }
+    var sleepSheet by remember { mutableStateOf(false) }
+    val sleepTimer by vm.sleepTimer.collectAsStateWithLifecycle()
     // Открыли/закрыли исполнителя или сменили вкладку — показываем экран с самого верха.
     LaunchedEffect(artistUi?.ref?.name, tab) { contentScroll.scrollTo(0) }
     var addToPlaylist by remember { mutableStateOf<SavedTrack?>(null) }
@@ -297,8 +299,12 @@ private fun MainScreenContent(vm: RoomViewModel) {
                     onWaveClick = { wavePicker = true },
                     output = outputs.firstOrNull { it.id == selectedOutput } ?: io.github.glugchik.listentogether.player.OutputDevices.automatic(outputs),
                     onOpenOutputs = { outputPicker = true },
+                    sleepActive = sleepTimer != null,
+                    onOpenSleep = { sleepSheet = true },
+                    onReact = if (currentRoom != null) vm.client::react else null,
                 )
                 if (outputPicker) OutputPickerSheet(vm, onDismiss = { outputPicker = false })
+                if (sleepSheet) SleepTimerSheet(vm, inRoom = currentRoom != null, onDismiss = { sleepSheet = false })
                 if (wavePicker) WavePickerDialog(vm, onDismiss = { wavePicker = false })
             }
         }
@@ -348,6 +354,13 @@ private fun MainScreenContent(vm: RoomViewModel) {
 
         // Импорт плейлиста (из библиотеки или «Поделиться → Unison»)
         ImportDialog(vm, onOpenPlaylist = { id -> expanded = false; queueOpen = false; vm.closeArtist(); openPlaylist = id; tab = Tab.LIBRARY })
+
+        // Реакции друзей в комнате — летят поверх любого экрана.
+        if (currentRoom != null) {
+            io.github.glugchik.listentogether.ui.components.ReactionOverlay(vm.client.reactions) { id ->
+                if (id == memberId) "Ты" else currentRoom.members.firstOrNull { it.id == id }?.nick
+            }
+        }
 
         // Короткая подсказка («Добавлено в любимые»)
         AnimatedVisibility(

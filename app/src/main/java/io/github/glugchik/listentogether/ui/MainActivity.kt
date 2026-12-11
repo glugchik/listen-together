@@ -63,9 +63,12 @@ class MainActivity : ComponentActivity() {
             ACTION_SHOW_QR -> viewModel.requestMyQr()
             ACTION_SCAN_QR -> startQrScan()
         }
-        // Ссылка-приглашение в комнату: берём только код, ссылка строго проверяется в InviteLinks.
+        // Ссылка-приглашение в комнату или ссылка на песню: строгая проверка в InviteLinks / SongLinks.
         if (intent?.action == Intent.ACTION_VIEW) {
-            io.github.glugchik.listentogether.room.InviteLinks.parse(intent.dataString)?.let(viewModel::openInvite)
+            val data = intent.dataString
+            val code = io.github.glugchik.listentogether.room.InviteLinks.parse(data)
+            if (code != null) viewModel.openInvite(code)
+            else io.github.glugchik.listentogether.sources.SongLinks.parse(data)?.let(viewModel::openSongLink)
         }
     }
 

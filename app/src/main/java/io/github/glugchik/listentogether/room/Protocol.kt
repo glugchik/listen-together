@@ -73,6 +73,10 @@ sealed interface ClientMessage {
 
     @Serializable @SerialName("set_control_mode")
     data class SetControlMode(val hostToken: String, val mode: ControlMode) : ClientMessage
+
+    /** Реакция (название из [Reactions.keys], не сам эмодзи). */
+    @Serializable @SerialName("react")
+    data class React(val emoji: String) : ClientMessage
 }
 
 @Serializable
@@ -143,6 +147,10 @@ sealed interface ServerMessage {
 
     @Serializable @SerialName("kicked")
     data class Kicked(val reason: String) : ServerMessage
+
+    /** Кто-то в комнате отправил реакцию. */
+    @Serializable @SerialName("reaction")
+    data class Reaction(val memberId: String, val emoji: String) : ServerMessage
 
     @Serializable @SerialName("error")
     data class Error(val code: String, @SerialName("for") val forType: String? = null) : ServerMessage

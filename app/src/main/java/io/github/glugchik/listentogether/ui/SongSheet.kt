@@ -33,7 +33,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.glugchik.listentogether.R
 import io.github.glugchik.listentogether.library.SavedTrack
 import io.github.glugchik.listentogether.sources.SearchResult
-import io.github.glugchik.listentogether.sources.TrackId
+import io.github.glugchik.listentogether.sources.ShareLinks
+import io.github.glugchik.listentogether.sources.SharedLink
+import io.github.glugchik.listentogether.sources.SongLinks
 import io.github.glugchik.listentogether.ui.components.ArtworkImage
 
 /** Песня для меню: из библиотеки (уже знаем trackId) или из поиска (trackId узнаем, когда понадобится). */
@@ -77,7 +79,13 @@ fun SongSheet(
     val result = (target as? SongTarget.Result)?.result
     val artwork = saved?.let { it.artworkUrl ?: vm.artworkFor(it.trackId) } ?: result?.thumbnailUrl
     val isFav = saved != null && lib.favorites.any { it.trackId == saved.trackId }
-    val shareUrl = result?.url ?: saved?.let { shareLinkFor(it.trackId) }
+    // Ссылка Unison: с приложением откроет песню, без него — страницу с обложкой и «Слушать на YouTube/SoundCloud».
+    fun share(link: String?) {
+        if (link == null) { vm.showMessage("Не удалось сделать ссылку на эту песню"); return }
+        val text = (target.artist?.let { "${target.title} — $it" } ?: target.title) + "\n" + link
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        context.startActivity(Intent.createChooser(send, "Поделиться песней"))
+    }
 
     if (playlistFor != null) {
         AddToPlaylistDialog(vm, playlistFor!!, onDismiss = { playlistFor = null; onDismiss() })
@@ -114,11 +122,14 @@ fun SongSheet(
                     if (saved != null) vm.openArtistOf(saved.trackId, saved.artist) else result?.let(vm::openArtistOfResult)
                 }
             }
-            if (shareUrl != null) {
-                Item(R.drawable.ic_share, "Поделиться ссылкой") {
-                    onDismiss()
-                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "${target.title}\n$shareUrl")
-                    context.startActivity(Intent.createChooser(send, "Поделиться песней"))
+            Item(R.drawable.ic_share, "Поделиться песней") {
+                onDismiss()
+                val ytFromResult = (result?.let { ShareLinks.parse(it.url) } as? SharedLink.YouTube)?.let { "yt:${it.videoId}" }
+                when {
+                    saved != null -> share(SongLinks.linkFor(saved.trackId, saved.title, saved.artist, saved.artworkUrl ?: vm.artworkFor(saved.trackId)))
+                    ytFromResult != null -> share(SongLinks.linkFor(ytFromResult, result!!.title, result.artist))
+                    // SoundCloud из поиска: сначала узнаём id трека (один запрос).
+                    result != null -> vm.savedFromResult(result) { s -> share(SongLinks.linkFor(s.trackId, s.title, s.artist, s.artworkUrl, result.url)) }
                 }
             }
             extra.forEach { a -> Item(a.icon, a.label) { onDismiss(); a.run() } }
@@ -140,8 +151,3 @@ private fun Item(icon: Int, label: String, danger: Boolean = false, onClick: () 
     }
 }
 
-/** Ссылка на песню для «Поделиться»: YouTube — по id; у SoundCloud без адреса страницы ссылку не собрать. */
-private fun shareLinkFor(trackId: String): String? {
-    val id = TrackId.parse(trackId) ?: return null
-    return if (trackId.startsWith("yt:")) "https://music.youtube.com/watch?v=${id.id}" else null
-}

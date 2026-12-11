@@ -41,6 +41,8 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="listen-together-ywnb.onrender.com" android:pathPrefix="/join/" />
+                <!-- Ссылка на песню https://<сервер>/t/yt/<id> или /t/sc/<id>. Проверяется в SongLinks. -->
+                <data android:pathPrefix="/t/" />
             </intent-filter>
             <!-- Кнопка «Открыть в Unison» на странице приглашения. Код строго проверяется в InviteLinks. -->
             <intent-filter>
@@ -48,6 +50,8 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="unison" android:host="join" />
+                <!-- Кнопка «Открыть в Unison» на странице песни. -->
+                <data android:host="t" />
             </intent-filter>
             <!-- «Поделиться → Unison» из YouTube, YouTube Music, SoundCloud.
                  Принимаем только текст; ссылка строго проверяется в ShareLinks. -->

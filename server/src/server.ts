@@ -4,6 +4,7 @@
  *
  * Сервер НЕ передаёт аудио и НЕ делает исходящих запросов — только пересылает команды и состояние.
  */
+import { newNonce, songHeaders, songLinkFromPath, songPage } from './songPage.js';
 import { createServer, type IncomingMessage } from 'node:http';
 import { assetLinksJson, INVITE_HEADERS, inviteCodeFromPath, invitePage } from './invite.js';
 import type { AddressInfo } from 'node:net';
@@ -44,12 +45,18 @@ interface Connection {
   ws: WebSocket;
   ipHash: string;
   bucket: TokenBucket;
+  /** Отдельный лимит на реакции: чтобы нельзя было засыпать комнату эмодзи. */
+  reactBucket: TokenBucket;
   /** Сколько сообщений подряд отброшено (лимит или невалидные). */
   strikes: number;
   alive: boolean;
   roomCode?: string;
   memberId?: string;
 }
+
+/** Реакций в секунду на одно подключение (и сколько можно подряд). */
+const REACTIONS_PER_SECOND = 2;
+const REACTION_BURST = 5;
 
 /** Коды закрытия соединения (4000–4999 — для приложений). */
 const CLOSE_KICKED = 4000;
@@ -97,6 +104,13 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     // Приглашение в комнату и файл для Android App Links (только GET, ничего не запрашиваем у других сайтов).
     if (req.method === 'GET' && req.url === '/.well-known/assetlinks.json') {
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'public, max-age=3600' }).end(assetLinksJson());
+      return;
+    }
+    // Ссылка на песню /t/yt/<id> или /t/sc/<id> (страница для тех, у кого нет Unison).
+    const song = req.method === 'GET' ? songLinkFromPath(req.url) : null;
+    if (song) {
+      const nonce = newNonce();
+      res.writeHead(200, songHeaders(nonce)).end(songPage(song, nonce));
       return;
     }
     const inviteCode = req.method === 'GET' ? inviteCodeFromPath(req.url) : null;
@@ -263,6 +277,18 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         return;
       }
 
+      case 'react': {
+        const { room, memberId } = currentRoom(conn);
+        // Слишком часто — просто молча пропускаем (это не ошибка и не нарушение).
+        if (!conn.reactBucket.take(now)) return;
+        const data = JSON.stringify({ type: 'reaction', memberId, emoji: msg.emoji } satisfies ServerMessage);
+        for (const id of room.members.keys()) {
+          const c = connByMember.get(id);
+          if (c && c.ws.readyState === c.ws.OPEN) c.ws.send(data);
+        }
+        return;
+      }
+
       case 'set_control_mode': {
         const { room } = currentRoom(conn);
         room.setControlMode(msg.hostToken, msg.mode);
@@ -293,6 +319,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       ws,
       ipHash,
       bucket: new TokenBucket(limits.commandsPerSecond, limits.commandBurst, Date.now()),
+      reactBucket: new TokenBucket(REACTIONS_PER_SECOND, REACTION_BURST, Date.now()),
       strikes: 0,
       alive: true,
     };

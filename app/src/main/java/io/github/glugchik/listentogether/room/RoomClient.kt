@@ -56,6 +56,10 @@ class RoomClient(
     private val _memberId = MutableStateFlow<String?>(null)
     val memberId: StateFlow<String?> = _memberId.asStateFlow()
 
+    private val _reactions = MutableSharedFlow<ServerMessage.Reaction>(extraBufferCapacity = 32)
+    /** Реакции участников комнаты (и свои тоже — сервер присылает всем). */
+    val reactions: SharedFlow<ServerMessage.Reaction> = _reactions.asSharedFlow()
+
     private val _events = MutableSharedFlow<Event>(extraBufferCapacity = 16)
     val events: SharedFlow<Event> = _events.asSharedFlow()
 
@@ -93,6 +97,7 @@ class RoomClient(
 
     fun play(positionMs: Long? = null) = send(ClientMessage.Play(positionMs))
     fun pause(positionMs: Long? = null) = send(ClientMessage.Pause(positionMs))
+    fun react(key: String) { if (key in Reactions.keys) send(ClientMessage.React(key)) }
     fun seek(positionMs: Long) = send(ClientMessage.Seek(positionMs.coerceAtLeast(0)))
     fun next(currentItemId: String?) = send(ClientMessage.Next(currentItemId))
     fun queueAdd(track: TrackInput) = send(ClientMessage.QueueAdd(track))
@@ -217,6 +222,8 @@ class RoomClient(
                 _events.tryEmit(Event.HostRevoked)
             }
             ServerMessage.Left -> Unit
+            // Незнакомую реакцию (из будущей версии) просто не показываем.
+            is ServerMessage.Reaction -> if (msg.emoji in Reactions.keys) _reactions.tryEmit(msg)
             is ServerMessage.Kicked -> {
                 val banned = msg.reason == "banned"
                 closeAll()
