@@ -52,6 +52,8 @@ fun SettingsScreen(vm: RoomViewModel, onClose: () -> Unit) {
     val autoplay by vm.autoplay.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var nick by rememberSaveable { mutableStateOf(vm.savedNick) }
+    var eqOpen by rememberSaveable { mutableStateOf(false) }
+    if (eqOpen) EqualizerSheet(vm, onDismiss = { eqOpen = false })
 
     Box(Modifier.fillMaxSize().background(scheme.background)) {
         Column(Modifier.safeDrawingPadding().fillMaxSize()) {
@@ -90,6 +92,10 @@ fun SettingsScreen(vm: RoomViewModel, onClose: () -> Unit) {
                         }
                     }
                     Hint("Действует со следующей песни. В комнате у всех всегда высокое качество — так звук не расходится.")
+                    val sound by vm.sound.collectAsStateWithLifecycle()
+                    OutlinedButton(onClick = { eqOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (sound.enabled) "Эквалайзер: ${sound.presetValue.title}" else "Эквалайзер и басы")
+                    }
                 }
 
                 Section("Музыка") {

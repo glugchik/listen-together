@@ -58,6 +58,17 @@ export const trackSchema = z.strictObject({
 export const REACTIONS = ['fire', 'heart', 'laugh', 'clap', 'wow'] as const;
 export type Reaction = (typeof REACTIONS)[number];
 
+/** «Общий вкус»: до 12 любимых песен участника (короткие названия — чтобы сообщение влезло в 4 КБ). */
+export const MAX_TASTE_TRACKS = 12;
+export const TASTE_TITLE_LENGTH = 60;
+export const TASTE_ARTIST_LENGTH = 40;
+export const tasteTrackSchema = z.strictObject({
+  trackId,
+  title: safeText(TASTE_TITLE_LENGTH),
+  artist: safeText(TASTE_ARTIST_LENGTH).optional(),
+});
+export type TasteTrack = z.infer<typeof tasteTrackSchema>;
+
 export const clientMessageSchema = z.discriminatedUnion('type', [
   // Комнаты
   z.strictObject({ type: z.literal('create'), nick: safeText(MAX_NICK_LENGTH), password: password.optional() }),
@@ -97,6 +108,11 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
 
   // Реакция в комнате: только из короткого списка (никакого произвольного текста).
   z.strictObject({ type: z.literal('react'), emoji: z.enum(REACTIONS) }),
+
+  // «Общий вкус»: поделиться своими любимыми песнями с комнатой / попросить остальных поделиться.
+  // Сервер ничего не хранит — только пересылает участникам этой комнаты.
+  z.strictObject({ type: z.literal('taste'), tracks: z.array(tasteTrackSchema).min(1).max(MAX_TASTE_TRACKS) }),
+  z.strictObject({ type: z.literal('taste_ask') }),
 ]);
 
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
@@ -173,5 +189,7 @@ export type ServerMessage =
   | { type: 'host_revoked' }
   | { type: 'left' }
   | { type: 'reaction'; memberId: string; emoji: Reaction }
+  | { type: 'taste'; memberId: string; tracks: TasteTrack[] }
+  | { type: 'taste_ask'; memberId: string }
   | { type: 'kicked'; reason: 'kicked' | 'banned' }
   | { type: 'error'; code: ErrorCode; for?: string };

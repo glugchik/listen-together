@@ -147,6 +147,7 @@ private fun MainScreenContent(vm: RoomViewModel) {
     var lyricsOpen by rememberSaveable { mutableStateOf(false) }
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var statsOpen by rememberSaveable { mutableStateOf(false) }
     // Открыли ссылку-приглашение — показываем вкладку «Вместе».
     val openTogether by vm.openTogether.collectAsStateWithLifecycle()
     LaunchedEffect(openTogether) {
@@ -163,6 +164,8 @@ private fun MainScreenContent(vm: RoomViewModel) {
     val selectedOutput by vm.selectedOutput.collectAsStateWithLifecycle()
     var outputPicker by remember { mutableStateOf(false) }
     var sleepSheet by remember { mutableStateOf(false) }
+    var eqSheet by remember { mutableStateOf(false) }
+    val soundNow by vm.sound.collectAsStateWithLifecycle()
     val sleepTimer by vm.sleepTimer.collectAsStateWithLifecycle()
     // Открыли/закрыли исполнителя или сменили вкладку — показываем экран с самого верха.
     LaunchedEffect(artistUi?.ref?.name, tab) { contentScroll.scrollTo(0) }
@@ -228,6 +231,7 @@ private fun MainScreenContent(vm: RoomViewModel) {
                         onOpenLibrary = { openPlaylist = null; tab = Tab.LIBRARY },
                         onOpenPlaylist = { openPlaylist = it; tab = Tab.LIBRARY },
                         onOpenSettings = { settingsOpen = true },
+                        onOpenStats = { statsOpen = true },
                         onOpenLibrarySection = { i -> openPlaylist = null; vm.setLibrarySection(i); tab = Tab.LIBRARY },
                     )
                     Tab.TOGETHER ->
@@ -301,9 +305,12 @@ private fun MainScreenContent(vm: RoomViewModel) {
                     onOpenOutputs = { outputPicker = true },
                     sleepActive = sleepTimer != null,
                     onOpenSleep = { sleepSheet = true },
+                    eqActive = soundNow.enabled,
+                    onOpenEq = { eqSheet = true },
                     onReact = if (currentRoom != null) vm.client::react else null,
                 )
                 if (outputPicker) OutputPickerSheet(vm, onDismiss = { outputPicker = false })
+                if (eqSheet) EqualizerSheet(vm, onDismiss = { eqSheet = false })
                 if (sleepSheet) SleepTimerSheet(vm, inRoom = currentRoom != null, onDismiss = { sleepSheet = false })
                 if (wavePicker) WavePickerDialog(vm, onDismiss = { wavePicker = false })
             }
@@ -351,6 +358,10 @@ private fun MainScreenContent(vm: RoomViewModel) {
         AnimatedVisibility(visible = settingsOpen, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
             SettingsScreen(vm, onClose = { settingsOpen = false })
         }
+        // Итоги прослушиваний — тоже на весь экран
+        AnimatedVisibility(visible = statsOpen, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+            StatsScreen(vm, onClose = { statsOpen = false })
+        }
 
         // Импорт плейлиста (из библиотеки или «Поделиться → Unison»)
         ImportDialog(vm, onOpenPlaylist = { id -> expanded = false; queueOpen = false; vm.closeArtist(); openPlaylist = id; tab = Tab.LIBRARY })
@@ -360,6 +371,20 @@ private fun MainScreenContent(vm: RoomViewModel) {
             io.github.glugchik.listentogether.ui.components.ReactionOverlay(vm.client.reactions) { id ->
                 if (id == memberId) "Ты" else currentRoom.members.firstOrNull { it.id == id }?.nick
             }
+        }
+
+        // «Общий вкус»: друг просит поделиться любимыми — спрашиваем, ничего не отправляем без согласия.
+        var tasteAskFrom by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(Unit) { vm.tasteAsks.collect { id -> tasteAskFrom = id } }
+        val askNick = tasteAskFrom?.let { id -> currentRoom?.members?.firstOrNull { it.id == id }?.nick }
+        if (askNick != null) {
+            AlertDialog(
+                onDismissRequest = { tasteAskFrom = null },
+                title = { Text("Общий вкус") },
+                text = { Text("$askNick собирает подборку для комнаты. Поделиться вашими любимыми песнями (до 12)? Их увидят только участники этой комнаты.") },
+                confirmButton = { TextButton(onClick = { vm.shareMyTaste(); tasteAskFrom = null }) { Text("Поделиться") } },
+                dismissButton = { TextButton(onClick = { tasteAskFrom = null }) { Text("Не сейчас") } },
+            )
         }
 
         // Короткая подсказка («Добавлено в любимые»)
@@ -543,6 +568,8 @@ private fun RoomTab(vm: RoomViewModel, room: RoomState, memberId: String?, isHos
         }
     }
 
+    TasteCard(vm, room, memberId)
+
     Text("Участники · ${room.members.size}", style = MaterialTheme.typography.titleMedium)
     room.members.forEach { m ->
         MemberRow(
@@ -576,6 +603,46 @@ private fun RoomTab(vm: RoomViewModel, room: RoomState, memberId: String?, isHos
             },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Отмена") } },
         )
+    }
+}
+
+/**
+ * «Общий вкус»: каждый делится до 12 любимыми песнями, а приложение собирает подборку для всех —
+ * сначала то, что нравится нескольким, потом общие исполнители, потом по очереди любимое каждого.
+ */
+@Composable
+private fun TasteCard(vm: RoomViewModel, room: RoomState, memberId: String?) {
+    val tastes by vm.tastes.collectAsStateWithLifecycle()
+    val scheme = MaterialTheme.colorScheme
+    val shared = room.members.filter { it.id in tastes }
+    val iShared = memberId != null && memberId in tastes
+    Surface(color = scheme.surfaceContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_favorite), null, tint = scheme.primary)
+                Text("Общий вкус", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 12.dp))
+            }
+            Text(
+                when {
+                    shared.isEmpty() -> "Соберите подборку из любимых песен всех в комнате: то, что нравится вам обоим, — первым."
+                    else -> "Поделились: " + shared.joinToString(", ") { if (it.id == memberId) "вы" else it.nick } +
+                        " (${shared.size} из ${room.members.size})"
+                },
+                style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (shared.size >= 2) {
+                    Button(onClick = vm::addTasteMix) { Text("Собрать подборку") }
+                }
+                if (!iShared) {
+                    OutlinedButton(onClick = if (shared.isEmpty()) vm::startTaste else vm::shareMyTaste) {
+                        Text(if (shared.isEmpty()) "Начать" else "Поделиться моими")
+                    }
+                } else if (shared.size < room.members.size) {
+                    OutlinedButton(onClick = vm::startTaste) { Text("Напомнить всем") }
+                }
+            }
+        }
     }
 }
 

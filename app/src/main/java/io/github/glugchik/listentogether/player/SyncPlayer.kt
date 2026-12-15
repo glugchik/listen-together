@@ -107,6 +107,10 @@ class SyncPlayer(
     /** Сам плеер — для уведомления и кнопок на экране блокировки (через RoomControlledPlayer). */
     val exoPlayer: Player get() = player
 
+    /** Номер «звуковой сессии» плеера — к нему подключаются эквалайзер и басы. */
+    private val _audioSession = MutableStateFlow(player.audioSessionId)
+    val audioSession: StateFlow<Int> = _audioSession.asStateFlow()
+
     private val _stats = MutableStateFlow(Stats())
     val stats: StateFlow<Stats> = _stats.asStateFlow()
 
@@ -119,6 +123,10 @@ class SyncPlayer(
 
     init {
         player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                _audioSession.value = audioSessionId
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 val itemId = loadedItemId ?: return
                 val trackId = room.value?.current?.takeIf { it.id == itemId }?.trackId

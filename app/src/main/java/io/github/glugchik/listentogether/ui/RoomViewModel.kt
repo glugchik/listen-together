@@ -85,6 +85,43 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
 
     fun artworkFor(trackId: String): String? = session.artworkFor(trackId)
 
+    /** Обложка картинкой для постера. */
+    suspend fun posterArtwork(trackId: String) = session.artworkBitmap(trackId)
+
+    // ---------- Звук ----------
+
+    val sound = session.sound
+    fun setSound(s: io.github.glugchik.listentogether.player.SoundSettings) = session.setSound(s)
+
+    // ---------- «Общий вкус» ----------
+
+    val tastes = client.tastes
+    val tasteAsks = client.tasteAsks
+
+    /** Попросить всех поделиться и сразу поделиться своими. */
+    fun startTaste() {
+        if (!session.shareMyTaste()) { _message.value = "Сначала послушайте немного музыки — делиться пока нечем"; return }
+        client.askTaste()
+        toast("Попросили всех поделиться любимыми")
+    }
+
+    fun shareMyTaste() {
+        if (session.shareMyTaste()) toast("Вы поделились любимыми песнями") else _message.value = "Сначала послушайте немного музыки — делиться пока нечем"
+    }
+
+    fun addTasteMix() {
+        val n = session.addTasteMix()
+        if (n > 0) toast("В очередь добавлено: $n ${if (n % 10 == 1 && n % 100 != 11) "песня" else if (n % 10 in 2..4 && n % 100 !in 12..14) "песни" else "песен"}")
+        else _message.value = "Все песни из подборки уже в очереди"
+    }
+
+    // ---------- Статистика ----------
+
+    val statsData = session.stats.data
+    fun statsSummary(period: io.github.glugchik.listentogether.library.StatsPeriod) =
+        session.stats.summary(period, java.time.LocalDate.now().toEpochDay())
+    fun clearStats() = session.stats.clear()
+
     // ---------- Библиотека ----------
 
     /** Открытый раздел библиотеки: 0 плейлисты, 1 артисты, 2 любимые, 3 история. */

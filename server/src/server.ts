@@ -47,6 +47,7 @@ interface Connection {
   bucket: TokenBucket;
   /** Отдельный лимит на реакции: чтобы нельзя было засыпать комнату эмодзи. */
   reactBucket: TokenBucket;
+  tasteBucket: TokenBucket;
   /** Сколько сообщений подряд отброшено (лимит или невалидные). */
   strikes: number;
   alive: boolean;
@@ -57,6 +58,9 @@ interface Connection {
 /** Реакций в секунду на одно подключение (и сколько можно подряд). */
 const REACTIONS_PER_SECOND = 2;
 const REACTION_BURST = 5;
+/** «Общий вкус»: не чаще раза в 5 с (несколько подряд можно). */
+const TASTE_PER_SECOND = 0.2;
+const TASTE_BURST = 3;
 
 /** Коды закрытия соединения (4000–4999 — для приложений). */
 const CLOSE_KICKED = 4000;
@@ -289,6 +293,20 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         return;
       }
 
+      case 'taste':
+      case 'taste_ask': {
+        const { room, memberId } = currentRoom(conn);
+        if (!conn.tasteBucket.take(now)) return;
+        const out: ServerMessage =
+          msg.type === 'taste' ? { type: 'taste', memberId, tracks: msg.tracks } : { type: 'taste_ask', memberId };
+        const data = JSON.stringify(out);
+        for (const id of room.members.keys()) {
+          const c = connByMember.get(id);
+          if (c && c.ws.readyState === c.ws.OPEN) c.ws.send(data);
+        }
+        return;
+      }
+
       case 'set_control_mode': {
         const { room } = currentRoom(conn);
         room.setControlMode(msg.hostToken, msg.mode);
@@ -320,6 +338,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       ipHash,
       bucket: new TokenBucket(limits.commandsPerSecond, limits.commandBurst, Date.now()),
       reactBucket: new TokenBucket(REACTIONS_PER_SECOND, REACTION_BURST, Date.now()),
+      tasteBucket: new TokenBucket(TASTE_PER_SECOND, TASTE_BURST, Date.now()),
       strikes: 0,
       alive: true,
     };

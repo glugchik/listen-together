@@ -272,6 +272,9 @@ fun NowPlayingScreen(
     /** Включён ли таймер сна (луна подсвечивается). */
     sleepActive: Boolean = false,
     onOpenSleep: () -> Unit = {},
+    /** Включён ли эквалайзер (значок подсвечивается). */
+    eqActive: Boolean = false,
+    onOpenEq: () -> Unit = {},
     /** В комнате — отправить реакцию; одному — null (ряда реакций нет). */
     onReact: ((String) -> Unit)? = null,
 ) {
@@ -307,7 +310,13 @@ fun NowPlayingScreen(
                 IconButton(onClick = onCollapse) {
                     Icon(painterResource(R.drawable.ic_expand_more), contentDescription = "Свернуть")
                 }
-                Spacer(Modifier.width(48.dp))
+                IconButton(onClick = onOpenEq) {
+                    Icon(
+                        painterResource(R.drawable.ic_equalizer),
+                        contentDescription = if (eqActive) "Эквалайзер включён" else "Эквалайзер",
+                        tint = if (eqActive) scheme.primary else scheme.onSurfaceVariant,
+                    )
+                }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         if (roomCode == null && extras?.contextName != null) "ИГРАЕТ ИЗ" else "СЕЙЧАС ИГРАЕТ",

@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,6 +68,7 @@ fun LyricsScreen(
 
     // Позицию спрашиваем у плеера 20 раз в секунду — строки меняются точно в такт.
     var position by remember { mutableLongStateOf(0L) }
+    var posterOpen by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
             position = vm.playerPositionMs()
@@ -87,6 +89,10 @@ fun LyricsScreen(
                 Column(Modifier.weight(1f)) {
                     Text(track.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     track.artist?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1) }
+                }
+                val ready = ui?.takeIf { it.trackId == track.trackId }?.lyrics?.let { posterLines(it).isNotEmpty() } == true
+                if (ready) {
+                    FilledTonalButton(onClick = { posterOpen = true }) { Text("Постер") }
                 }
                 Spacer(Modifier.width(8.dp))
             }
@@ -125,7 +131,22 @@ fun LyricsScreen(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             )
         }
+        val lyricsNow = ui?.takeIf { it.trackId == track.trackId }?.lyrics
+        if (posterOpen && lyricsNow != null) {
+            val lines = remember(lyricsNow) { posterLines(lyricsNow) }
+            // Начинаем с той строки, что звучит сейчас.
+            val current = lyricsNow.synced?.let { s -> s.getOrNull(lyricsNow.lineAt(position))?.text?.trim()?.let { t -> lines.indexOf(t) } } ?: 0
+            PosterScreen(vm, track, lines, current.coerceAtLeast(0), onClose = { posterOpen = false })
+        }
     }
+}
+
+/** Строки для постера: из синхронного текста или из обычного, без пустых и повторов подряд. */
+internal fun posterLines(l: io.github.glugchik.listentogether.sources.Lyrics): List<String> {
+    val raw = l.synced?.map { it.text } ?: l.plain?.lines().orEmpty()
+    return raw.map { it.trim() }.filter { it.isNotEmpty() }.fold(mutableListOf<String>()) { acc, s ->
+        if (acc.lastOrNull() != s) acc.add(s); acc
+    }.take(300)
 }
 
 /**

@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Эквалайзер и басы для звука самого Unison (по решению владельца, декабрь 2026). Не опасное: выдаётся при установке. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <!-- Библиотеки (Media3) добавляют эти разрешения сами; нам они не нужны — удаляем. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
@@ -61,6 +63,16 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <!-- Постер с текстом песни: показываем картинку только тому приложению, куда её отправили. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.posters"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/poster_paths" />
+        </provider>
 
         <!-- Виджет на рабочем столе (так Android находит виджеты, поэтому exported=true). -->
         <receiver

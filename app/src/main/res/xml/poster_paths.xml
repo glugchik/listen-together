@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Отдаём другим приложениям (через «Поделиться») только готовые постеры из этой папки. -->
+<paths>
+    <cache-path name="posters" path="posters/" />
+</paths>

@@ -98,6 +98,22 @@ class RoomClient(
     fun play(positionMs: Long? = null) = send(ClientMessage.Play(positionMs))
     fun pause(positionMs: Long? = null) = send(ClientMessage.Pause(positionMs))
     fun react(key: String) { if (key in Reactions.keys) send(ClientMessage.React(key)) }
+
+    // ---------- «Общий вкус» ----------
+
+    /** Любимые песни участников этой комнаты (кто поделился). Только в памяти, пока вы в комнате. */
+    private val _tastes = MutableStateFlow<Map<String, List<TasteTrack>>>(emptyMap())
+    val tastes: StateFlow<Map<String, List<TasteTrack>>> = _tastes.asStateFlow()
+    /** Кто-то просит поделиться любимыми (id участника). */
+    private val _tasteAsks = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val tasteAsks: SharedFlow<String> = _tasteAsks.asSharedFlow()
+
+    fun shareTaste(tracks: List<TasteTrack>) {
+        val clean = Taste.clean(tracks)
+        if (clean.isNotEmpty()) send(ClientMessage.ShareTaste(clean))
+    }
+
+    fun askTaste() = send(ClientMessage.AskTaste)
     fun seek(positionMs: Long) = send(ClientMessage.Seek(positionMs.coerceAtLeast(0)))
     fun next(currentItemId: String?) = send(ClientMessage.Next(currentItemId))
     fun queueAdd(track: TrackInput) = send(ClientMessage.QueueAdd(track))
@@ -157,6 +173,7 @@ class RoomClient(
         socket = null
         clock.reset()
         _room.value = null
+        _tastes.value = emptyMap()
         _memberId.value = null
         _connection.value = Connection.DISCONNECTED
     }
@@ -224,6 +241,15 @@ class RoomClient(
             ServerMessage.Left -> Unit
             // Незнакомую реакцию (из будущей версии) просто не показываем.
             is ServerMessage.Reaction -> if (msg.emoji in Reactions.keys) _reactions.tryEmit(msg)
+            // Чужие данные ещё раз проверяем и чистим; ушедших участников забываем.
+            is ServerMessage.Taste -> {
+                val members = _room.value?.members?.map { it.id }?.toSet().orEmpty()
+                val clean = Taste.clean(msg.tracks)
+                if (msg.memberId in members && clean.isNotEmpty()) {
+                    _tastes.value = (_tastes.value + (msg.memberId to clean)).filterKeys { it in members }
+                }
+            }
+            is ServerMessage.TasteAsk -> if (msg.memberId != _memberId.value) _tasteAsks.tryEmit(msg.memberId)
             is ServerMessage.Kicked -> {
                 val banned = msg.reason == "banned"
                 closeAll()

@@ -70,6 +70,7 @@ fun HomeScreen(
     onOpenPlaylist: (String) -> Unit,
     onOpenSettings: () -> Unit = {},
     onOpenLibrarySection: (Int) -> Unit = {},
+    onOpenStats: () -> Unit = {},
 ) {
     val lib by vm.library.collectAsStateWithLifecycle()
     val active by vm.active.collectAsStateWithLifecycle()
@@ -150,6 +151,25 @@ fun HomeScreen(
                 highlighted = room != null,
                 onClick = onOpenTogether,
             )
+        }
+    }
+
+    // Итоги недели — маленькая карточка, открывает экран «Итоги»
+    val statsData by vm.statsData.collectAsStateWithLifecycle()
+    val week = androidx.compose.runtime.remember(statsData) { vm.statsSummary(io.github.glugchik.listentogether.library.StatsPeriod.WEEK) }
+    Surface(onClick = onOpenStats, color = scheme.surfaceContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.ic_bar_chart), null, Modifier.size(28.dp), tint = scheme.primary)
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                Text("Итоги", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (week.totalMs == 0L) "сколько и что вы слушаете"
+                    else "${minutesText(week.totalMs)} за неделю" + (week.topArtists.firstOrNull()?.let { " · чаще всего ${it.name}" } ?: ""),
+                    style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            }
+            Icon(painterResource(R.drawable.ic_chevron_right), null, tint = scheme.onSurfaceVariant)
         }
     }
 

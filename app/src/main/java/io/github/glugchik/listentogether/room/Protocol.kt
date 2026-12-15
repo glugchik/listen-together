@@ -77,6 +77,14 @@ sealed interface ClientMessage {
     /** Реакция (название из [Reactions.keys], не сам эмодзи). */
     @Serializable @SerialName("react")
     data class React(val emoji: String) : ClientMessage
+
+    /** «Общий вкус»: свои любимые песни (до 12) для комнаты. */
+    @Serializable @SerialName("taste")
+    data class ShareTaste(val tracks: List<TasteTrack>) : ClientMessage
+
+    /** «Общий вкус»: попросить остальных поделиться любимыми. */
+    @Serializable @SerialName("taste_ask")
+    data object AskTaste : ClientMessage
 }
 
 @Serializable
@@ -151,6 +159,14 @@ sealed interface ServerMessage {
     /** Кто-то в комнате отправил реакцию. */
     @Serializable @SerialName("reaction")
     data class Reaction(val memberId: String, val emoji: String) : ServerMessage
+
+    /** Кто-то поделился любимыми песнями («Общий вкус»). */
+    @Serializable @SerialName("taste")
+    data class Taste(val memberId: String, val tracks: List<TasteTrack>) : ServerMessage
+
+    /** Кто-то собирает «Общий вкус» и просит поделиться. */
+    @Serializable @SerialName("taste_ask")
+    data class TasteAsk(val memberId: String) : ServerMessage
 
     @Serializable @SerialName("error")
     data class Error(val code: String, @SerialName("for") val forType: String? = null) : ServerMessage

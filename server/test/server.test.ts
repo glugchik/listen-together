@@ -298,6 +298,45 @@ describe('server: реакции', () => {
   });
 });
 
+describe('server: общий вкус', () => {
+  const tracks = [
+    { trackId: 'yt:FGBhQbmPwH8', title: 'One More Time', artist: 'Daft Punk' },
+    { trackId: 'sc:123', title: 'Песня' },
+  ];
+
+  it('список любимых и просьба поделиться пересылаются всем в комнате', async () => {
+    await setup();
+    const { host, hostId, guests } = await room(1);
+    const g = guests[0]!;
+    host.send({ type: 'taste_ask' });
+    expect(await g.c.next('taste_ask')).toEqual({ type: 'taste_ask', memberId: hostId });
+    g.c.send({ type: 'taste', tracks });
+    expect(await host.next('taste')).toEqual({ type: 'taste', memberId: g.id, tracks });
+  });
+
+  it('только наши песни и короткие названия; не больше 12', async () => {
+    await setup();
+    const { host } = await room(0);
+    for (const bad of [
+      [{ trackId: 'https://evil.com', title: 'x' }],
+      [{ trackId: 'yt:FGBhQbmPwH8', title: 'x'.repeat(61) }],
+      [{ trackId: 'yt:FGBhQbmPwH8', title: 'x', extra: 1 }],
+      Array.from({ length: 13 }, () => tracks[0]),
+      [],
+    ]) {
+      host.send({ type: 'taste', tracks: bad });
+      expect((await host.next('error')).code).toBe('invalid_message');
+    }
+  });
+
+  it('без комнаты нельзя', async () => {
+    await setup();
+    const c = await client();
+    c.send({ type: 'taste_ask' });
+    expect((await c.next('error')).code).toBe('not_in_room');
+  });
+});
+
 describe('server: роли', () => {
   it('kick: гостя выкидывает, он может зайти снова', async () => {
     await setup();

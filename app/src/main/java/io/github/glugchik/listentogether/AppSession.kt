@@ -106,6 +106,9 @@ class AppSession(private val app: Application) {
     /** Любимые, история, плейлисты — хранятся только на этом телефоне. */
     private val libraryFile = LibraryFile(app.filesDir, scope)
     val library = Library(libraryFile.load(), libraryFile::save)
+    private val statsFile = io.github.glugchik.listentogether.library.StatsFile(app.filesDir, scope)
+    /** Статистика прослушиваний — только на телефоне. */
+    val stats = io.github.glugchik.listentogether.library.Stats(statsFile.load(), statsFile::save)
 
     /** Обложка трека: YouTube — по id, SoundCloud — из недавней загрузки или из библиотеки. */
     fun artworkFor(trackId: String): String? = music.artworkUrl(trackId) ?: library.artworkFor(trackId)
@@ -323,6 +326,23 @@ class AppSession(private val app: Application) {
     val playbackActive: Flow<Boolean> =
         combine(client.room, local.state) { room, mine -> room != null || mine?.current != null }
 
+    // ---------- Звук: эквалайзер, басы, выравнивание громкости ----------
+
+    private val soundJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val _sound = MutableStateFlow(
+        runCatching { soundJson.decodeFromString(io.github.glugchik.listentogether.player.SoundSettings.serializer(), prefs.getString("sound", null)!!) }
+            .getOrDefault(io.github.glugchik.listentogether.player.SoundSettings()).sanitized(),
+    )
+    val sound = _sound.asStateFlow()
+    private val effects = io.github.glugchik.listentogether.player.AudioEffects()
+
+    fun setSound(s: io.github.glugchik.listentogether.player.SoundSettings) {
+        val clean = s.sanitized()
+        _sound.value = clean
+        prefs.edit().putString("sound", soundJson.encodeToString(io.github.glugchik.listentogether.player.SoundSettings.serializer(), clean)).apply()
+        effects.apply(clean)
+    }
+
     init {
         // Системное сообщение «звук пойдёт в динамик» (наушники отключились) — без разрешений.
         androidx.core.content.ContextCompat.registerReceiver(
@@ -360,6 +380,31 @@ class AppSession(private val app: Application) {
                 .filter { it.artworkUrl == null && it.trackId.startsWith("sc:") }
                 .take(12)
                 .forEach { t -> music.fetchArtwork(t.trackId)?.let { library.rememberArtwork(t.trackId, it) } }
+        }
+        // Эквалайзер подключаем к звуку плеера (и заново, если Android поменял «звуковую сессию»).
+        scope.launch {
+            effects.apply(_sound.value)
+            player.audioSession.collect { effects.attach(it) }
+        }
+        // Статистика: каждые 5 с, пока музыка звучит, добавляем время текущей песне;
+        // прослушивание засчитывается один раз, когда песня проиграла 30 с.
+        scope.launch {
+            var itemId: String? = null
+            var heard = 0L
+            var counted = false
+            while (true) {
+                delay(STATS_STEP_MS)
+                val item = active.value?.current ?: continue
+                if (item.id != itemId) { itemId = item.id; heard = 0; counted = false }
+                if (!player.exoPlayer.isPlaying) continue
+                heard += STATS_STEP_MS
+                val countNow = !counted && heard >= io.github.glugchik.listentogether.library.Stats.PLAY_AFTER_MS
+                if (countNow) counted = true
+                stats.addListening(
+                    SavedTrack.from(item).copy(artworkUrl = artworkFor(item.trackId)),
+                    java.time.LocalDate.now().toEpochDay(), STATS_STEP_MS, countNow,
+                )
+            }
         }
         // Своя очередь кончилась на текущей песне — подбираем похожие.
         scope.launch { local.state.collect { maybeAutoplay() } }
@@ -579,10 +624,39 @@ class AppSession(private val app: Application) {
         }
     }
 
+    // ---------- «Общий вкус» в комнате ----------
+
+    /** Мои любимые для комнаты: чаще всего слушаемые за месяц, потом любимые и недавние. До 12. */
+    fun myTaste(): List<io.github.glugchik.listentogether.room.TasteTrack> {
+        val top = stats.summary(io.github.glugchik.listentogether.library.StatsPeriod.MONTH, java.time.LocalDate.now().toEpochDay()).topTracks.map { it.track }
+        val lib = library.data.value
+        return io.github.glugchik.listentogether.room.Taste.clean(
+            (top + lib.favorites + lib.history).map { io.github.glugchik.listentogether.room.TasteTrack(it.trackId, it.title, it.artist) },
+        )
+    }
+
+    /** Поделиться своими любимыми с комнатой. false — делиться пока нечем. */
+    fun shareMyTaste(): Boolean {
+        val mine = myTaste()
+        if (mine.isEmpty() || !inRoom) return false
+        client.shareTaste(mine)
+        return true
+    }
+
+    /** Добавить в очередь комнаты подборку из вкусов всех, кто поделился. Возвращает, сколько добавлено. */
+    fun addTasteMix(): Int {
+        val room = client.room.value ?: return 0
+        val exclude = (room.queue.map { it.trackId } + listOfNotNull(room.current?.trackId)).toSet()
+        val mix = io.github.glugchik.listentogether.room.Taste.mix(client.tastes.value, exclude, ROOM_BATCH)
+        mix.forEach { client.queueAdd(TrackInput(it.trackId, it.title, it.artist)) }
+        return mix.size
+    }
+
     /** Закрыть свой плеер (одному): остановить и очистить очередь. */
     fun stopLocal() = local.clear()
 
     companion object {
+        private const val STATS_STEP_MS = 5_000L
         /** Сколько треков разом можно добавить в комнату (сервер разрешает до 20 команд подряд). */
         const val ROOM_BATCH = 15
         /** Сколько похожих треков ставить при автопродолжении. */
@@ -590,6 +664,33 @@ class AppSession(private val app: Application) {
         private const val UPDATE_INTERVAL_MS = 20L * 60 * 60 * 1000
         private const val MAX_ARTIST_LOOP = 60
         private const val ARTIST_ROUND = 20
+    }
+
+    /** Обложка картинкой для постера (без чёрных полос YouTube); null — обложки нет или не загрузилась. */
+    suspend fun artworkBitmap(trackId: String, sizePx: Int = 900): Bitmap? {
+        val base = artworkFor(trackId) ?: return null
+        // У YouTube есть обложка побольше (не у всех видео) — сначала пробуем её.
+        val candidates = listOfNotNull(
+            base.takeIf { "i.ytimg.com" in it && "hqdefault" in it }?.replace("hqdefault", "maxresdefault"),
+            base,
+        )
+        var url = base
+        var result: SuccessResult? = null
+        for (u in candidates) {
+            val request = ImageRequest.Builder(app).data(u).size(sizePx).allowHardware(false).build()
+            result = imageLoader.execute(request) as? SuccessResult
+            if (result != null) { url = u; break }
+        }
+        if (result == null) return null
+        return withContext(Dispatchers.Default) {
+            val bmp = result.image.toBitmap()
+            val scale = Artwork.cropScaleFor(url)
+            if (scale <= 1f) bmp else {
+                val h = (bmp.height / scale).toInt()
+                val w = minOf(bmp.width, h)
+                Bitmap.createBitmap(bmp, (bmp.width - w) / 2, (bmp.height - h) / 2, w, h)
+            }
+        }
     }
 
     // ---------- Цвета обложки ----------
