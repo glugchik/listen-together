@@ -266,7 +266,9 @@ private fun MainScreenContent(vm: RoomViewModel) {
             exit = slideOutVertically { it } + fadeOut(),
         ) {
             if (track != null) {
-                val err = loadError?.takeIf { it.itemId == track.id }?.message
+                val err = loadError?.takeIf { it.itemId == track.id }?.let {
+                    if (it.network) "Нет интернета — продолжим сами, когда связь вернётся" else it.message
+                }
                 NowPlayingScreen(
                     roomCode = currentRoom?.code,
                     track = track,

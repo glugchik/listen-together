@@ -97,7 +97,7 @@ data class ArtistPage(
  * Всё выполняется на телефоне: сервер комнат музыку не видит и не передаёт.
  */
 class MusicSource(
-    http: OkHttpClient,
+    private val http: OkHttpClient,
     /** Какое качество выбирать сейчас (в комнате — всегда одинаковое для всех). */
     private val quality: () -> StreamSelector.Quality = { StreamSelector.Quality.HIGH },
 ) : TrackSource {
@@ -439,6 +439,11 @@ class MusicSource(
         pickImage(info.thumbnails, targetPx = 720)?.let { synchronized(artworkCache) { artworkCache[trackId] = it } }
         rememberRelated(trackId, id.service, info)
         val s = streams[chosen.index]
+        // YouTube иногда (~1 раз из 10) выдаёт ссылку, по которой отвечает 403 на запрос плеера.
+        // Плеер на такой ссылке падает, поэтому проверяем её заранее и при 403 берём новую.
+        if (id.service == MusicService.YOUTUBE && chosen.delivery == StreamSelector.Delivery.PROGRESSIVE && isForbidden(s.content)) {
+            throw TrackUnavailableException("YouTube не отдал звук, пробуем ещё раз", transient = true)
+        }
         val stream = PlayableStream(
             uri = Uri.parse(s.content),
             mimeType = if (chosen.delivery == StreamSelector.Delivery.HLS) MimeTypes.APPLICATION_M3U8 else null,
@@ -446,6 +451,15 @@ class MusicSource(
         synchronized(cache) { cache[key] = Cached(stream, System.currentTimeMillis()) }
         return stream
     }
+
+    /** true — ссылка отвечает 403 (плохая). Сетевые сбои не считаем: пусть плеер попробует сам. */
+    private fun isForbidden(url: String): Boolean = runCatching {
+        val req = okhttp3.Request.Builder().url(url)
+            .header("User-Agent", NewPipeDownloader.USER_AGENT)
+            .header("Range", "bytes=0-") // ровно как попросит плеер; тело не читаем — нужен только ответ
+            .build()
+        http.newCall(req).execute().use { it.code == 403 }
+    }.getOrDefault(false)
 
     private fun kindOf(c: StreamSelector.Candidate) = "${c.format}/${c.delivery}/${c.bitrate}"
 
@@ -546,9 +560,9 @@ class MusicSource(
 
     private companion object {
         const val CACHE_MS = 60 * 60 * 1000L
-        const val RESOLVE_ATTEMPTS = 3
+        const val RESOLVE_ATTEMPTS = 4
         const val MUXED = "muxed"
-        val RETRY_DELAYS_MS = longArrayOf(700, 1800, 0)
+        val RETRY_DELAYS_MS = longArrayOf(300, 700, 1500, 0)
     }
 }
 

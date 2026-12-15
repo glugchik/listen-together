@@ -54,9 +54,14 @@ class SyncPlayer(
     private val onTrackEnded: (itemId: String) -> Unit,
     /** Трек так и не заиграл после всех попыток (одному — переходим к следующему). */
     private val onUnplayable: (itemId: String, message: String) -> Unit = { _, _ -> },
+    /** Пропал интернет посреди трека: [positionMs] — где остановились (одному — ставим паузу на этом месте). */
+    private val onNetworkStall: (itemId: String, positionMs: Long) -> Unit = { _, _ -> },
+    /** Интернет вернулся, трек снова загрузился (одному — продолжаем с того же места). */
+    private val onNetworkBack: (itemId: String) -> Unit = {},
 ) {
     /** Трек не загрузился у этого участника. */
-    data class LoadError(val itemId: String, val message: String)
+    /** [network] — нет связи: такую ошибку плеер повторяет сам, пока сеть не вернётся. */
+    data class LoadError(val itemId: String, val message: String, val network: Boolean = false)
 
     data class Stats(
         val driftMs: Long? = null,
@@ -136,6 +141,7 @@ class SyncPlayer(
                 // Позиция не теряется: после загрузки плеер сам встанет на нужное место.
                 if (useRetry(itemId)) {
                     if (trackId != null) { if (isExpiredLink(error)) source.invalidate(trackId) else source.markBroken(trackId) }
+                    lastHeard = itemId to player.currentPosition // перезагрузка «забудет» место — запоминаем
                     player.stop()
                     loadedItemId = null
                     return
@@ -159,9 +165,27 @@ class SyncPlayer(
 
     /** [skippable] = false — нет интернета: пропускать бессмысленно, следующая песня не загрузится так же. */
     private fun giveUp(itemId: String, message: String, skippable: Boolean = true) {
-        _loadError.value = LoadError(itemId, message)
-        if (skippable) onUnplayable(itemId, message)
+        val network = !skippable
+        _loadError.value = LoadError(itemId, message, network)
+        if (skippable) { onUnplayable(itemId, message); return }
+        // Нет сети: запоминаем место и сами пробуем снова, всё реже (3 с, 6 с, 12 с … до 30 с).
+        // Трек играл — место, где остановился звук; не успел начаться — то место, откуда должен был начаться
+        // (пока шли повторы, «общее время» ушло вперёд, но песню никто не слышал).
+        val pos = if (loadedItemId == itemId) player.currentPosition
+            else lastHeard?.takeIf { it.first == itemId }?.second
+                ?: room.value?.takeIf { it.current?.id == itemId }?.positionMs ?: 0L
+        netRetryAt = localClock() + NET_RETRY_MS[netRetryStep.coerceAtMost(NET_RETRY_MS.lastIndex)]
+        netRetryStep++
+        if (stalledItemId != itemId) { stalledItemId = itemId; onNetworkStall(itemId, pos.coerceAtLeast(0)) }
     }
+
+    /** Где остановился звук перед автоперезагрузкой трека после ошибки. */
+    private var lastHeard: Pair<String, Long>? = null
+
+    /** Трек, на котором пропала сеть (чтобы после возвращения продолжить). */
+    private var stalledItemId: String? = null
+    private var netRetryAt = 0L
+    private var netRetryStep = 0
 
     private fun isExpiredLink(error: PlaybackException): Boolean {
         var e: Throwable? = error
@@ -220,8 +244,13 @@ class SyncPlayer(
             return
         }
 
-        if (_loadError.value?.itemId == current.id) return
+        val err = _loadError.value
+        if (err?.itemId == current.id) {
+            if (!err.network || localClock() < netRetryAt) return
+            retry() // нет сети — пробуем снова сами, без кнопки
+        }
         if (_loadError.value != null) _loadError.value = null // трек сменился — старая ошибка неактуальна
+        if (stalledItemId != null && stalledItemId != current.id) { stalledItemId = null; netRetryStep = 0 }
         if (loadedItemId != current.id) {
             if (loadingItemId != current.id) load(current.id, current.trackId)
             return
@@ -352,6 +381,7 @@ class SyncPlayer(
             player.playWhenReady = false
             player.prepare()
             loadedItemId = itemId
+            if (stalledItemId == itemId) { stalledItemId = null; netRetryStep = 0; onNetworkBack(itemId) }
             endedReportedFor = null
             driftFilter.reset()
             setSpeed(1f)
@@ -405,6 +435,8 @@ class SyncPlayer(
         const val LOCAL_SEEK_THRESHOLD_MS = 250L
         /** Сколько раз сами повторяем загрузку песни, прежде чем сдаться. */
         const val MAX_AUTO_RETRIES = 3
+        /** Паузы между автоповторами, когда нет сети. */
+        val NET_RETRY_MS = longArrayOf(3_000, 6_000, 12_000, 20_000, 30_000)
         const val RETRY_PAUSE_MS = 2500L
         const val PREFETCH_BEFORE_END_MS = 30_000L
         val NETWORK_ERRORS = setOf(

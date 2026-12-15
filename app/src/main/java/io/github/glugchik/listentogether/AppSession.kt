@@ -306,7 +306,23 @@ class AppSession(private val app: Application) {
                 local.next(itemId, auto = true)
             }
         },
+        onNetworkStall = { itemId, positionMs ->
+            // Одному: пока нет сети, песня стоит на паузе на том же месте (а не «уезжает» вперёд).
+            if (!inRoom && local.state.value?.current?.id == itemId && local.state.value?.isPlaying == true) {
+                local.pause(positionMs)
+                resumeAfterNetwork = itemId
+            }
+        },
+        onNetworkBack = { itemId ->
+            if (!inRoom && resumeAfterNetwork == itemId && local.state.value?.current?.id == itemId) {
+                local.play(local.state.value?.positionMs ?: 0)
+            }
+            resumeAfterNetwork = null
+        },
     ).also { it.start() }
+
+    /** Песня, которую поставили на паузу из-за пропавшей сети (продолжим, когда сеть вернётся). */
+    private var resumeAfterNetwork: String? = null
 
     /** Короткие сообщения для экрана (например, «песня не играет — включаю следующую»). */
     private val _notices = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
